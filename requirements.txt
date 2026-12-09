@@ -1,0 +1,6 @@
+customtkinter
+pillow
+qrcode
+pystray
+opencv-python-headless
+psutil

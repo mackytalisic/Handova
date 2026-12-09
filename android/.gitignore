@@ -1,0 +1,6 @@
+sdk/
+tooling/
+avd/
+local.properties
+app/build/
+.gradle/

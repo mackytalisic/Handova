@@ -1,0 +1,55 @@
+# Operating systems and editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+!.env.sample
+android/local.properties
+
+# Dependencies
+node_modules/
+
+# Android SDK, emulator state, and build outputs
+android/.gradle/
+android/sdk/
+android/tooling/
+android/avd/
+android/app/build/
+build*/
+dist*/
+*.exe
+*.apk
+*.aab
+*.zip
+
+# Local-only agent architecture, memory, and build configuration
+/01_planning/
+/02_implementation/
+/03_review/
+/AGENTS.md
+/CLAUDE.md
+/CONTEXT.md
+/_config/
+/_tools/
+/graphify-out/
+/vault/
+/.graphifyignore
+/Handova.spec
+
+# Incoming Claude source snapshot; merged source lives under android/app/src/main/
+From Claude Sonnet 5.5/

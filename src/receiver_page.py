@@ -1,0 +1,784 @@
+"""The Receive tab: pulling files from a sender over rclone and tracking per-device progress."""
+import ipaddress
+
+from . import state
+from .common import *
+from .dialogs import AddSourceDialog, CameraDialog, NearbyDialog
+from .state import HIST
+from .widgets import ProgressPanel
+from fb_core import network_interfaces
+
+# ---------------------------------------------------------------- receiver page
+FAST = ["--timeout", "15s", "--contimeout", "6s", "--retries", "1", "--low-level-retries", "1"]
+
+
+class _Cancel(Exception):
+    pass
+
+
+def _sig(entries):
+    """Fingerprint of one folder listing (names, kinds, sizes) used to see whether it changed."""
+    return tuple(sorted((e["Name"], bool(e.get("IsDir")), max(e.get("Size", 0), 0)) for e in entries))
+
+
+def _connection_route(host, port):
+    """Describe whether a receiver connection stays on a local subnet or uses a routed uplink."""
+    try:
+        resolved = socket.getaddrinfo(host.strip("[]"), int(port), socket.AF_INET, socket.SOCK_DGRAM)
+        target_ip = resolved[0][4][0]
+        target = ipaddress.ip_address(target_ip)
+    except (OSError, ValueError, IndexError):
+        return "Network route unknown · Internet data may apply"
+
+    try:
+        interfaces = network_interfaces()
+    except Exception:
+        return "Network route unknown · Internet data may apply"
+    local_ip = ""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((target_ip, int(port)))  # UDP connect selects a route; it sends no packet.
+        local_ip = probe.getsockname()[0]
+    except OSError:
+        pass
+    finally:
+        probe.close()
+
+    source = next((item for item in interfaces if item["ip"] == local_ip), None)
+    if source is None:
+        source = next((item for item in interfaces
+                       if target in ipaddress.ip_network(f"{item['ip']}/{item['mask']}", strict=False)), None)
+
+    local_net = False
+    if source is not None:
+        try:
+            local_net = target in ipaddress.ip_network(f"{source['ip']}/{source['mask']}", strict=False)
+        except ValueError:
+            pass
+    kind = source["kind"] if source else "other"
+    if local_net:
+        labels = {"wifi": "Local Wi-Fi / same router · no Internet data",
+                  "lan": "Local LAN · no Internet data",
+                  "hotspot": "Local phone hotspot · no Internet data",
+                  "bluetooth": "Local Bluetooth PAN · no Internet data",
+                  "tailscale": "Tailscale VPN · data route depends on the peer",
+                  "virtual": "Local virtual network · no Internet data",
+                  "other": "Local network · no Internet data"}
+        return labels.get(kind, labels["other"])
+
+    adapter = {"wifi": "Wi-Fi", "lan": "Ethernet/LAN", "hotspot": "phone hotspot",
+               "bluetooth": "Bluetooth PAN", "tailscale": "Tailscale/VPN",
+               "virtual": "VPN/virtual adapter", "other": "network"}.get(kind, "network")
+    if kind == "tailscale":
+        return "Tailscale/VPN · Internet data may apply"
+    if target.is_global:
+        return f"Internet via {adapter} · Internet data may apply"
+    return f"Remote/private network via {adapter} · data use depends on your network"
+
+
+class ReceiverPage(ctk.CTkFrame):
+    DUMMY = "::dummy"
+
+    def __init__(self, app):
+        super().__init__(app.body, fg_color="transparent")
+        self.app = app
+        self.sources = load_json("senders.json", [])
+        self.status = {}
+        self._route_gen = 0
+        self.cur = self.env = None
+        self.nodes, self.root_entries, self.index = {}, [], None
+        self.sigs = {}                                   # folder path -> signature of the listing shown
+        self.proc, self.cancelled, self._sj = None, False, None
+        self.working = False                             # a download (incl. its preparation) is running
+        self._watch_gen = 0                              # bumped to stop the live-update watcher
+        self._refreshing = self._again = False
+        self._indexing = self._reindex = False
+        self.last_sync = ""
+        self.dest = os.path.join(os.path.expanduser("~"), "Downloads")
+
+        ctk.CTkLabel(self, text="Receive", font=F(26, True)).pack(anchor="w")
+        ctk.CTkLabel(self, text="Add one or more senders, pick what you need, and download. The list updates by itself.",
+                     text_color=MUTED, font=F(13)).pack(anchor="w", pady=(0, 14))
+        main = ctk.CTkFrame(self, fg_color="transparent")
+        main.pack(fill="both", expand=True)
+        main.columnconfigure(1, weight=1)
+        main.rowconfigure(0, weight=1)
+
+        left = card(main, width=300)
+        left.grid(row=0, column=0, sticky="ns", padx=(0, 12))
+        left.pack_propagate(False)
+        ctk.CTkLabel(left, text="Senders", font=F(15, True)).pack(anchor="w", padx=16, pady=(14, 8))
+        f, self.src, self.sph = make_tree(left, ("addr",), "No senders yet\nClick Add or scan a QR",
+                                          show="tree", selectmode="browse")
+        self.src.column("#0", width=130)
+        self.src.column("addr", width=130, anchor="e", stretch=False)
+        self.src.tag_configure("ok", foreground=OK)
+        self.src.tag_configure("bad", foreground=BAD)
+        self.src.tag_configure("wait", foreground=WARN)
+        self.src.tag_configure("none", foreground=MUTED)
+        f.pack(fill="both", expand=True, padx=10)
+        self._active_sel = None
+        self.src.bind("<<TreeviewSelect>>", self.on_select)
+        row = ctk.CTkFrame(left, fg_color="transparent")
+        row.pack(fill="x", padx=10, pady=12)
+        button(row, "＋ Add", self.add_source, "primary", 70).pack(side="left")
+        button(row, "📷", self.quick_scan, "ghost", 32).pack(side="left", padx=(4, 0))
+        button(row, "✎ Edit", self.edit_source, "ghost", 50).pack(side="left", padx=4)
+        button(row, "📡", self.nearby, "ghost", 32).pack(side="left", padx=4)
+        button(row, "↻", self.connect, "ghost", 32).pack(side="left", padx=4)
+        button(row, "✕", self.remove_source, "flat", 32).pack(side="right")
+
+        right = card(main)
+        right.grid(row=0, column=1, sticky="nsew")
+        top = ctk.CTkFrame(right, fg_color="transparent")
+        top.pack(fill="x", padx=16, pady=(14, 8))
+        self.conn = ctk.CTkLabel(top, text="Select a sender to connect", anchor="w", text_color=MUTED, font=F(13))
+        self.conn.pack(side="left")
+        self.search = entry(top, width=230, placeholder_text="🔍  Search files…")
+        self.search.pack(side="right")
+        self.search.bind("<KeyRelease>", self.on_search)
+        self.route_info = ctk.CTkLabel(right, text="", anchor="w", text_color=MUTED, font=F(12), wraplength=760)
+        self.route_info.pack(fill="x", padx=16, pady=(0, 8))
+        f, self.tree, self.ph = make_tree(right, ("size",), "Connect to a sender to see its files",
+                                          show="tree headings", selectmode="extended")
+        self.tree.heading("#0", text="Name", anchor="w")
+        self.tree.heading("size", text="Size", anchor="e")
+        self.tree.column("size", width=110, anchor="e", stretch=False)
+        f.pack(fill="both", expand=True, padx=14)
+        self.tree.bind("<<TreeviewOpen>>", self.on_open)
+        bar = ctk.CTkFrame(right, fg_color="transparent")
+        bar.pack(fill="x", padx=14, pady=12)
+        self.dest_btn = button(bar, "", self.pick_dest, "ghost", 290)
+        self.dest_btn.pack(side="left")
+        self.dl_all = button(bar, "Download all", lambda: self.download(True), "ghost", 120)
+        self.dl_all.pack(side="right", padx=(6, 0))
+        self.dl_sel = button(bar, "⬇  Download selected", lambda: self.download(False), "primary", 180)
+        self.dl_sel.pack(side="right")
+        self._dest_label()
+
+        self.prog = ProgressPanel(self, "■  Cancel", self.cancel)
+        self.prog.pack(fill="x", pady=(12, 0))
+        self._refresh_sources()
+
+    # ---- senders list
+    def _refresh_sources(self):
+        sel = self.src.selection()
+        self.src.delete(*self.src.get_children())
+        for i, s in enumerate(self.sources):
+            st = self.status.get(i, "none")
+            self.src.insert("", "end", iid=str(i), text=f"●  {s['name']}", values=(f"{s['host']}",), tags=(st,))
+        if sel and self.src.exists(sel[0]):
+            self.src.selection_set(sel[0])
+        set_empty(self.sph, not self.sources)
+
+    def on_select(self, _=None):
+        sel = self.src.selection()
+        if sel and sel[0] != self._active_sel:      # ignore re-selects caused by list refreshes
+            self._active_sel = sel[0]
+            self.connect()
+
+    def add_source(self):
+        AddSourceDialog(self.app, self._added)
+
+    def nearby(self):
+        NearbyDialog(self.app, lambda ip, port, name: AddSourceDialog(self.app, self._added, addr=f"{ip}:{port}", name=name))
+
+    def quick_scan(self):
+        try:
+            CameraDialog(self.app, lambda t: self._scanned(t))
+        except ImportError:
+            messagebox.showerror(APP_NAME, "Camera scanning needs opencv-python-headless.")
+
+    def _scanned(self, text):
+        d = parse_payload(text)
+        if d:
+            self._added(d)
+        else:
+            messagebox.showerror(APP_NAME, "This QR code is not a Handova code.")
+
+    def _added(self, src):
+        self.sources.append(src)
+        save_json("senders.json", self.sources)
+        self._refresh_sources()
+        self.src.selection_set(str(len(self.sources) - 1))
+
+    def edit_source(self):
+        sel = self.src.selection()
+        if not sel:
+            return messagebox.showinfo(APP_NAME, "Select a sender to edit.", parent=self.app)
+        if self.working:
+            return messagebox.showinfo(APP_NAME, "Finish or cancel the active download before editing a sender.",
+                                       parent=self.app)
+        idx = int(sel[0])
+        src = self.sources[idx]
+        AddSourceDialog(self.app, lambda updated: self._save_source_edit(idx, updated),
+                        addr=f"{src['host']}:{src['port']}", name=src.get("name", ""),
+                        pin=src.get("pin", ""), editing=True)
+
+    def _save_source_edit(self, idx, src):
+        if not (0 <= idx < len(self.sources)):
+            return
+        selected = bool(self.src.selection() and int(self.src.selection()[0]) == idx)
+        self.sources[idx] = src
+        self.status.pop(idx, None)
+        save_json("senders.json", self.sources)
+        self._refresh_sources()
+        if selected:
+            self._watch_gen += 1
+            self.cur = self.env = None
+            self._clear_tree()
+            self.conn.configure(text="Connecting with updated sender details…", text_color=MUTED)
+            self.connect()
+
+    def remove_source(self):
+        sel = self.src.selection()
+        if sel and messagebox.askyesno(APP_NAME, "Remove this sender?"):
+            self._watch_gen += 1
+            self.sources.pop(int(sel[0]))
+            self.status.clear()
+            save_json("senders.json", self.sources)
+            self.cur = self.env = self._active_sel = None
+            self._clear_tree()
+            self.conn.configure(text="Select a sender to connect", text_color=MUTED)
+            self.route_info.configure(text="")
+            self._refresh_sources()
+
+    # ---- rclone env
+    def _make_env(self, s):
+        o = subprocess.run([state.RCLONE, "obscure", s["pin"]], capture_output=True, text=True,
+                           creationflags=NOWIN).stdout.strip()
+        env = os.environ.copy()
+        cfg = os.path.join(config_dir(), "empty.conf")
+        open(cfg, "a").close()
+        env.update({"RCLONE_CONFIG": cfg, "RCLONE_CONFIG_SRC_TYPE": "webdav",
+                    "RCLONE_CONFIG_SRC_URL": f"http://{s['host']}:{s['port']}", "RCLONE_CONFIG_SRC_VENDOR": "other",
+                    "RCLONE_CONFIG_SRC_USER": AUTH_USER, "RCLONE_CONFIG_SRC_PASS": o})
+        return env
+
+    def _rc_json(self, env, args, track=False, timeout=60):
+        """Run rclone and parse its JSON. -> (ok, data | error text, looks_like_not_found).
+        Always bounded by a timeout so a vanished file or an unreachable sender can never hang the app."""
+        try:
+            p = subprocess.Popen([state.RCLONE, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 encoding="utf-8", errors="replace", creationflags=NOWIN)
+        except OSError as e:
+            return False, str(e), False
+        if track:
+            self.proc = p
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.communicate(timeout=3)
+            except Exception:
+                pass
+            return False, "timed out waiting for the sender", False
+        finally:
+            if track:
+                self.proc = None
+        if p.returncode != 0:
+            low = (err or "").lower()
+            return False, (err or "").strip() or f"rclone exit {p.returncode}", ("not found" in low or "404" in low)
+        try:
+            return True, json.loads(out or "[]"), False
+        except ValueError:
+            return False, "unreadable answer from the sender", False
+
+    # ---- connect / verify
+    def connect(self):
+        sel = self.src.selection()
+        if not sel:
+            return
+        self._route_gen += 1
+        route_gen = self._route_gen
+        self.route_info.configure(text="Checking network route…")
+        if not self.app.need_rclone():
+            self.route_info.configure(text="")
+            return
+        self._watch_gen += 1                                # stop watching the previous sender
+        idx = int(sel[0])
+        s = self.sources[idx]
+        self.status[idx] = "wait"
+        self._refresh_sources()
+        self.conn.configure(text=f"Connecting to {s['host']}:{s['port']} …", text_color=MUTED)
+        self._clear_tree()
+        self.index = None
+        self.search.delete(0, "end")
+
+        def work():
+            try:
+                env = self._make_env(s)
+                t0 = time.time()
+                r = subprocess.run([state.RCLONE, "lsjson", "SRC:", "--no-modtime", "--no-mimetype", "--timeout", "8s",
+                                    "--contimeout", "5s", "--retries", "1", "--low-level-retries", "1"], env=env,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40,
+                                   creationflags=NOWIN)
+                ms = int((time.time() - t0) * 1000)
+                if r.returncode != 0:
+                    err = (r.stderr or "").lower()
+                    if "401" in err or "unauthorized" in err or "403" in err:
+                        why = "wrong PIN (or you were blocked)"
+                    elif "429" in err:
+                        why = "too many wrong PINs — wait 5 minutes"
+                    elif any(k in err for k in ("refused", "timeout", "no such host", "deadline", "unreachable")):
+                        why = ("can't reach the sender. Check IP/port and that sharing is on. "
+                               "On the sender's Windows PC use Settings ▸ Firewall ▸ Allow")
+                    else:
+                        why = (r.stderr.strip().splitlines() or ["unknown error"])[-1][:140]
+                    ui(self._conn_result, idx, None, None, why, route_gen)
+                else:
+                    ui(self._conn_result, idx, env, (json.loads(r.stdout or "[]"), ms), None, route_gen)
+                    ui(self._start_index, idx, env)
+            except Exception as e:
+                ui(self._conn_result, idx, None, None, str(e), route_gen)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _conn_result(self, idx, env, data, why, route_gen):
+        sel = self.src.selection()
+        self.status[idx] = "bad" if why else "ok"
+        self._refresh_sources()
+        if not (sel and int(sel[0]) == idx and route_gen == self._route_gen):
+            return
+        if why:
+            self.route_info.configure(text="")
+            self.conn.configure(text=f"✖  {why}", text_color=BAD)
+            return
+        entries, ms = data
+        # Android's phone share previously returned the share root itself as a
+        # WebDAV child. Keep placeholders out of both the tree and its count.
+        entries = [e for e in entries if e.get("Name") not in (None, "", ".")]
+        self.cur, self.env, self.root_entries = idx, env, entries
+        self.last_sync = ""
+        s = self.sources[idx]
+        # rclone's WebDAV listing can include a blank root placeholder in addition
+        # to actual children. It is not rendered in the tree, so don't count it.
+        item_count = len(entries)
+        self.conn.configure(text=f"✔  Connected to {s['name']}  ·  {ms} ms  ·  {item_count} item(s)", text_color=OK)
+        threading.Thread(target=self._route_worker, args=(idx, route_gen, s["host"], s["port"]),
+                         daemon=True).start()
+        self._show_root()
+        self._start_watch(idx)
+
+    def _route_worker(self, idx, route_gen, host, port):
+        route = _connection_route(host, port)
+        ui(self._show_route, idx, route_gen, route)
+
+    def _show_route(self, idx, route_gen, route):
+        sel = self.src.selection()
+        if route_gen == self._route_gen and self.cur == idx and sel and int(sel[0]) == idx:
+            self.route_info.configure(text=route, text_color=OK if "no Internet data" in route else WARN)
+
+    # ---- search index (whole share, built in the background)
+    def _start_index(self, idx, env):
+        if self._indexing:
+            self._reindex = True
+            return
+        self._indexing = True
+        threading.Thread(target=self._build_index, args=(idx, env), daemon=True).start()
+
+    def _build_index(self, idx, env):
+        ok, data, _ = self._rc_json(env, ["lsjson", "-R", "--no-modtime", "--no-mimetype", "SRC:"], timeout=180)
+        rows = [(e["Path"], e.get("IsDir", False), max(e.get("Size", 0), 0)) for e in data] if ok else []
+        ui(self._index_ready, idx, rows)
+
+    def _index_ready(self, idx, data):
+        self._indexing = False
+        if self._reindex and self.cur == idx:               # files changed while indexing -> index again
+            self._reindex = False
+            return self._start_index(idx, self.env)
+        self._reindex = False
+        if self.cur == idx:
+            self.index = data
+            if self.search.get().strip():
+                self._do_search()
+
+    # ---- live updates: the sender pushes "something changed", then we re-list what is on screen
+    def _start_watch(self, idx):
+        self._watch_gen += 1
+        threading.Thread(target=self._watch, args=(self._watch_gen, idx, dict(self.sources[idx])), daemon=True).start()
+
+    def _watch(self, gen, idx, s):
+        auth = "Basic " + base64.b64encode(f"{AUTH_USER}:{s['pin']}".encode()).decode()
+        last, since, mode, fails = None, 0, "push", 0
+        while gen == self._watch_gen:
+            try:
+                if mode == "push":
+                    conn = http.client.HTTPConnection(s["host"], int(s["port"]), timeout=40)
+                    try:
+                        conn.request("GET", f"/__fb__/changes?since={since}&wait=25", headers={"Authorization": auth})
+                        r = conn.getresponse()
+                        body = r.read()
+                    finally:
+                        conn.close()
+                    if r.status == 404:                      # older sender without push -> poll instead
+                        mode = "poll"
+                        continue
+                    if r.status != 200:
+                        raise OSError(f"HTTP {r.status}")
+                    j = json.loads(body)
+                    cur = (j.get("epoch"), j.get("version"))
+                    since = j.get("version", 0)
+                    recovered, fails = fails > 0, 0
+                    if gen == self._watch_gen and (recovered or (last is not None and cur != last)):
+                        ui(self._auto_refresh, gen, idx, True)
+                    last = cur
+                else:
+                    time.sleep(6)
+                    if gen == self._watch_gen:
+                        ui(self._auto_refresh, gen, idx, False)
+            except Exception:
+                fails += 1
+                since = 0                                    # next answer comes back immediately
+                if fails == 3:
+                    ui(self._link_lost, gen, idx)
+                time.sleep(min(2 * fails, 15))
+
+    def _link_lost(self, gen, idx):
+        if gen == self._watch_gen and self.cur == idx:
+            self.conn.configure(text="⚠  Connection to the sender lost — retrying…", text_color=WARN)
+
+    def _open_dirs(self):
+        out = {""}
+        if self.search.get().strip():
+            return out
+        for iid, (path, isdir, _) in self.nodes.items():
+            if isdir and self.tree.exists(iid) and self.tree.item(iid, "open"):
+                out.add(path)
+        return out
+
+    def _auto_refresh(self, gen, idx, push=False):
+        if gen != self._watch_gen or self.cur != idx or self.env is None:
+            return
+        if self._refreshing:
+            self._again = self._again or push
+            return
+        self._refreshing = True
+        threading.Thread(target=self._refresh_work, args=(gen, idx, self.env, self._open_dirs(), push), daemon=True).start()
+
+    def _refresh_work(self, gen, idx, env, dirs, push):
+        listing, bad = {}, False
+        for path in sorted(dirs):
+            ok, data, _ = self._rc_json(env, ["lsjson", f"SRC:{path}", "--no-modtime", "--no-mimetype", *FAST], timeout=40)
+            if ok:
+                listing[path] = data
+            elif path == "":
+                bad = True
+                break                                        # folders that vanished are dropped via their parent
+        ui(self._apply_refresh, gen, idx, listing, bad, push)
+
+    def _apply_refresh(self, gen, idx, listing, bad, push):
+        self._refreshing = False
+        if gen != self._watch_gen or self.cur != idx:
+            return
+        if bad:
+            self.conn.configure(text="⚠  Can't reach the sender — retrying…", text_color=WARN)
+            return
+        listing[""] = [e for e in listing[""] if e.get("Name") not in (None, "", ".")]
+        self.root_entries = listing[""]
+        searching = bool(self.search.get().strip())
+        changed = False
+        if not searching:
+            y, sel = self.tree.yview()[0], list(self.tree.selection())
+            changed = self._sync_dir("", "", listing)
+            if changed:
+                keep = [i for i in sel if self.tree.exists(i)]
+                if keep:
+                    self.tree.selection_set(keep)
+                self.tree.yview_moveto(y)
+            set_empty(self.ph, not self.root_entries)
+        if changed:
+            self.last_sync = time.strftime("%H:%M:%S")
+        if changed or push:
+            self.index = None                                # stale; rebuilt now (search) or on the next search
+            if searching:
+                self._start_index(idx, self.env)
+        s = self.sources[idx]
+        if not searching:
+            self.conn.configure(text=f"✔  Connected to {s['name']}  ·  {len(self.root_entries)} item(s)"
+                                     + (f"  ·  updated {self.last_sync}" if self.last_sync else ""), text_color=OK)
+        if self._again:
+            self._again = False
+            self._auto_refresh(gen, idx, True)
+
+    def _sync_dir(self, parent, path, listing):
+        """Bring one folder (and every open sub-folder) in line with `listing`. True if anything changed."""
+        entries = listing.get(path)
+        if entries is None:
+            return False
+        sig = _sig(entries)
+        kids = self.tree.get_children(parent)
+        only_dummy = len(kids) == 1 and kids[0].endswith(self.DUMMY)
+        changed = self.sigs.get(path) != sig
+        if changed or only_dummy:
+            self.sigs[path] = sig
+            for k in kids:
+                self._drop(k)
+            self._fill(parent, entries, path)
+        for k in self.tree.get_children(parent):
+            info = self.nodes.get(k)
+            if info and info[1] and info[0] in listing:      # a folder that was open -> keep it open + refresh it
+                self.tree.item(k, open=True)
+                changed = self._sync_dir(k, info[0], listing) or changed
+        return changed
+
+    def _drop(self, iid):
+        stack = [iid]
+        while stack:
+            i = stack.pop()
+            stack.extend(self.tree.get_children(i))
+            self.nodes.pop(i, None)
+        self.tree.delete(iid)
+
+    # ---- tree
+    def _clear_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        self.nodes.clear()
+        self.sigs.clear()
+        set_empty(self.ph, True)
+
+    def _show_root(self):
+        self._clear_tree()
+        self.sigs[""] = _sig(self.root_entries)
+        self._fill("", self.root_entries, "")
+        set_empty(self.ph, not self.root_entries)
+
+    def _fill(self, parent, entries, base):
+        for e in sorted(entries, key=lambda x: (not x.get("IsDir"), x["Name"].lower())):
+            path = f"{base}/{e['Name']}" if base else e["Name"]
+            iid = "p:" + path
+            isdir = e.get("IsDir", False)
+            self.tree.insert(parent, "end", iid=iid, text=("📁  " if isdir else "📄  ") + e["Name"],
+                             values=("" if isdir else human(e.get("Size", 0)),))
+            self.nodes[iid] = (path, isdir, max(e.get("Size", 0), 0))
+            if isdir:
+                self.tree.insert(iid, "end", iid=iid + self.DUMMY, text="…")
+
+    def on_open(self, _):
+        iid = self.tree.focus()
+        kids = self.tree.get_children(iid)
+        if len(kids) == 1 and kids[0].endswith(self.DUMMY) and iid in self.nodes:
+            path, env = self.nodes[iid][0], self.env
+
+            def work():
+                ok, data, nf = self._rc_json(env, ["lsjson", f"SRC:{path}", "--no-modtime", "--no-mimetype", *FAST], timeout=40)
+                ui(self._opened, iid, path, ok, data, nf)
+            threading.Thread(target=work, daemon=True).start()
+
+    def _opened(self, iid, path, ok, data, nf):
+        if not self.tree.exists(iid):
+            return
+        self.tree.delete(*self.tree.get_children(iid))
+        if ok:
+            self.sigs[path] = _sig(data)
+            self._fill(iid, data, path)
+        else:
+            self.tree.insert(iid, "end", text="(this folder was moved or deleted)" if nf else "(failed to list)")
+            if nf:                                           # the sender changed: bring the whole list up to date
+                self._auto_refresh(self._watch_gen, self.cur, True)
+
+    # ---- search
+    def on_search(self, _=None):
+        if self._sj:
+            self.after_cancel(self._sj)
+        self._sj = self.after(250, self._do_search)
+
+    def _do_search(self):
+        if self.cur is None:
+            return
+        q = self.search.get().strip().lower()
+        if not q:
+            self._show_root()
+            self._auto_refresh(self._watch_gen, self.cur, False)
+            s = self.sources[self.cur]
+            return self.conn.configure(text=f"✔  Connected to {s['name']}  ·  {len(self.root_entries)} item(s)", text_color=OK)
+        if self.index is None:
+            self._start_index(self.cur, self.env)
+            return self.conn.configure(text="Indexing the sender's files… results appear in a moment", text_color=WARN)
+        hits = [e for e in self.index if q in e[0].lower()]
+        self._clear_tree()
+        for path, isdir, size in hits[:500]:
+            iid = "p:" + path
+            self.tree.insert("", "end", iid=iid, text=("📁  " if isdir else "📄  ") + path, values=("" if isdir else human(size),))
+            self.nodes[iid] = (path, isdir, size)
+        set_empty(self.ph, not hits)
+        self.ph.configure(text="No matches")
+        self.conn.configure(text=f"{len(hits)}{'+' if len(hits) > 500 else ''} match(es) for “{q}”", text_color=TEXT)
+
+    # ---- download
+    def pick_dest(self):
+        d = filedialog.askdirectory(initialdir=self.dest, title="Download to")
+        if d:
+            self.dest = os.path.normpath(d)
+            self._dest_label()
+
+    def _dest_label(self):
+        p = self.dest
+        self.dest_btn.configure(text="📂  " + (p if len(p) < 36 else "…" + p[-34:]))
+
+    def download(self, everything):
+        if self.cur is None or self.env is None:
+            return messagebox.showinfo(APP_NAME, "Connect to a sender first.")
+        if self.working:
+            return
+        if everything:
+            picks = [("", True, 0)]
+        else:
+            picks = [self.nodes[i] for i in self.tree.selection() if i in self.nodes]
+            if not picks:
+                return messagebox.showinfo(APP_NAME, "Select files or folders to download.")
+        self.working, self.cancelled = True, False
+        self.dl_sel.configure(state="disabled")
+        self.dl_all.configure(state="disabled")
+        self.prog.begin("Checking the files on the sender…")
+        threading.Thread(target=self._run, args=(picks, self.env, self.dest, dict(self.sources[self.cur])),
+                         daemon=True).start()
+
+    def _run(self, picks, env, dest, src):
+        files, missing = {}, []
+        t0, done_bytes, total = time.time(), 0, 0
+        what = [p or "(everything)" for p, _, _ in picks][:8]
+        lst = None
+
+        def log(status):
+            HIST.add("received", {"src": src["name"], "host": src["host"], "items": what, "files": len(files),
+                                  "bytes": done_bytes, "size": total, "secs": round(time.time() - t0, 1),
+                                  "dest": dest, "status": status})
+        try:
+            # 1) ask the sender again what exists *now*: the tree on screen may be out of date because files
+            #    were moved / renamed / deleted. Anything gone is skipped instead of hanging the download.
+            parents = {}
+            for path, isdir, size in picks:
+                if self.cancelled:
+                    raise _Cancel()
+                if isdir:
+                    ok, data, nf = self._rc_json(env, ["lsjson", "-R", "--files-only", "--no-modtime", "--no-mimetype",
+                                                       *FAST, f"SRC:{path}"], track=True, timeout=300)
+                    if not ok:
+                        if nf:
+                            missing.append(path or "(everything)")
+                            continue
+                        raise RuntimeError(data[-200:])
+                    for e in data:
+                        files[f"{path}/{e['Path']}" if path else e["Path"]] = max(e.get("Size", 0), 0)
+                else:
+                    par, _, name = path.rpartition("/")
+                    if par not in parents:
+                        ok, data, nf = self._rc_json(env, ["lsjson", "--files-only", "--no-modtime", "--no-mimetype",
+                                                           *FAST, f"SRC:{par}"], track=True)
+                        if not ok and not nf:
+                            raise RuntimeError(data[-200:])
+                        parents[par] = {e["Name"]: max(e.get("Size", 0), 0) for e in data} if ok else {}
+                    if name in parents[par]:
+                        files[path] = parents[par][name]
+                    else:
+                        missing.append(path)
+            if self.cancelled:
+                raise _Cancel()
+            if not files:
+                if missing:
+                    ui(self._done, "Those files were moved or deleted on the sender — the list was refreshed.", False)
+                    ui(self._after_missing)
+                else:
+                    ui(self._done, "Nothing to download.", False)
+                return
+
+            # 2) copy
+            total = sum(files.values())
+            lst = tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt", encoding="utf-8")
+            lst.write("\n".join(files) + "\n")
+            lst.close()
+            os.makedirs(dest, exist_ok=True)
+            cmd = [state.RCLONE, "copy", "SRC:", dest, "--files-from-raw", lst.name, "--use-json-log", "-v",
+                   "--stats", "500ms", "--transfers", "4", "--retries", "2", "--low-level-retries", "3",
+                   "--timeout", "30s", "--contimeout", "8s"]
+            self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                         encoding="utf-8", errors="replace", creationflags=NOWIN)
+            if self.cancelled:
+                self.proc.terminate()
+            ui(self.prog.begin, f"Downloading {len(files)} file(s)" + (f"  ({len(missing)} skipped: moved or deleted)" if missing else ""))
+            errs = []
+            for line in self.proc.stderr:
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                if "stats" in j:
+                    s = j["stats"]
+                    done_bytes = s.get("bytes", 0)
+                    names = ", ".join(t.get("name", "").rsplit("/", 1)[-1] for t in (s.get("transferring") or [])[:2])
+                    ui(self.prog.update_stats, done_bytes, total, s.get("speed", 0), s.get("eta"),
+                       f"{s.get('transfers', 0)} of {len(files)} files   ·   {names}")
+                elif j.get("level") == "error":
+                    errs.append(j.get("msg", ""))
+            self.proc.wait()
+            rc = self.proc.returncode
+            if self.cancelled:
+                log("cancelled")
+                ui(self._done, "Cancelled", False)
+            elif rc == 0:
+                done_bytes = total
+                log("complete")
+                note = f"   ({len(missing)} item(s) skipped: moved or deleted on the sender)" if missing else ""
+                ui(self._done, f"Done ✔  saved to {dest}{note}", True)
+                if missing:
+                    ui(self._after_missing)
+            else:
+                log("failed")
+                gone = any("not found" in m.lower() or "404" in m for m in errs)
+                if gone:
+                    ui(self._done, "Some files were moved or deleted on the sender while downloading — list refreshed.", False)
+                    ui(self._after_missing)
+                else:
+                    ui(self._done, "Failed: " + (errs[-1] if errs else f"rclone exit {rc}"), False)
+        except _Cancel:
+            log("cancelled")
+            ui(self._done, "Cancelled", False)
+        except Exception as e:
+            log("cancelled" if self.cancelled else "failed")
+            ui(self._done, "Cancelled" if self.cancelled else f"Failed: {e}", False)
+        finally:
+            if lst:
+                try:
+                    os.unlink(lst.name)
+                except OSError:
+                    pass
+
+    def _after_missing(self):
+        if self.cur is not None:
+            self._auto_refresh(self._watch_gen, self.cur, True)
+
+    def _done(self, msg, ok):
+        self.working = False
+        self.proc = None
+        self.prog.idle(msg)
+        if ok:
+            self.prog.bar.set(1)
+            self.app.notify("Download complete")
+        self.dl_sel.configure(state="normal")
+        self.dl_all.configure(state="normal")
+
+    def cancel(self):
+        if not self.working:
+            return
+        if messagebox.askyesno(APP_NAME, "Cancel the download?"):
+            self.cancelled = True
+            p = self.proc
+            if p:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+    def busy(self):
+        return self.working
+
+    def shutdown(self):
+        self._watch_gen += 1
+        self.cancelled = True
+        p = self.proc
+        if p:
+            try:
+                p.terminate()
+            except Exception:
+                pass
