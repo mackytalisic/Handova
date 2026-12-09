@@ -163,15 +163,22 @@ FILE1="install.ps1"
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def sync_windows_icon():
-    """Regenerate PyInstaller's ICO from the current cropped runtime PNG."""
+def prepare_windows_icon():
+    """Create a disposable ICO for PyInstaller without overwriting the source asset."""
     from PIL import Image
 
     png = os.path.join(HERE, "assets", "handova.png")
-    ico = os.path.join(HERE, "assets", "handova.ico")
-    with Image.open(png) as source:
-        source.convert("RGBA").save(
-            ico, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    icon_dir = tempfile.mkdtemp(prefix="handova-icon-", dir=APP_BUILD)
+    ico = os.path.join(icon_dir, "handova.ico")
+    try:
+        with Image.open(png) as source, open(ico, "wb") as output:
+            source.convert("RGBA").save(
+                output, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                                               (64, 64), (128, 128), (256, 256)])
+    except Exception:
+        shutil.rmtree(icon_dir, ignore_errors=True)
+        raise
+    return icon_dir, ico
 
 
 def refresh_windows_explorer_icon(exe_path):
@@ -301,20 +308,21 @@ def main():
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", os.path.join(HERE, "requirements.txt"),
                                "pyinstaller"])
 
-    if WIN:
-        sync_windows_icon()
-
     os.makedirs(APP_DIST, exist_ok=True)
     os.makedirs(APP_BUILD, exist_ok=True)
+    icon_temp_dir = None
+    windows_icon = os.path.join(HERE, "assets", "handova.ico")
+    if WIN and not a.dry_run:
+        icon_temp_dir, windows_icon = prepare_windows_icon()
 
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noconsole",
            "--collect-all", "customtkinter", "--name", "Handova",
            "--distpath", APP_DIST, "--workpath", os.path.join(APP_BUILD, "work"),
            "--specpath", APP_BUILD]
     if WIN:
-        cmd += ["--icon", os.path.join(HERE, "assets", "handova.ico")]
+        cmd += ["--icon", windows_icon]
         cmd += ["--hidden-import", "pystray._win32"]
-        cmd += ["--add-data", f"{os.path.join(HERE, 'assets', 'handova.ico')}{os.pathsep}assets"]
+        cmd += ["--add-data", f"{windows_icon}{os.pathsep}assets"]
     cmd += ["--add-data", f"{os.path.join(HERE, 'assets', 'handova.png')}{os.pathsep}assets"]
     if rc:
         cmd += ["--add-binary", f"{rc}{os.pathsep}."]
@@ -324,7 +332,11 @@ def main():
         if a.include_apk:
             build_android_apk(dry_run=True)
         return
-    subprocess.check_call(cmd, cwd=HERE)
+    try:
+        subprocess.check_call(cmd, cwd=HERE)
+    finally:
+        if icon_temp_dir is not None:
+            shutil.rmtree(icon_temp_dir, ignore_errors=True)
     app_dir = os.path.join(APP_DIST, "Handova")
     refresh_windows_explorer_icon(os.path.join(app_dir, "Handova.exe"))
     stale_onefile = os.path.join(APP_DIST, "Handova.exe")

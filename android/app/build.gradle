@@ -1,5 +1,7 @@
 plugins { id 'com.android.application' }
 
+def handovaVersion = rootProject.file('../VERSION').text.trim()
+
 android {
     namespace 'com.filebridge.android'
     compileSdk 35
@@ -7,8 +9,8 @@ android {
         applicationId 'com.filebridge.android'
         minSdk 29
         targetSdk 35
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName handovaVersion
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
