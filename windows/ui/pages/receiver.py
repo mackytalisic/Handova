@@ -1,21 +1,14 @@
-"""The Receive tab: pulling files from a sender over rclone and tracking per-device progress."""
+"""The Receive tab: pulling files from a sender over WebDAV and tracking per-device progress."""
 import ipaddress
 
-from . import state
-from .common import *
-from .dialogs import AddSourceDialog, CameraDialog, NearbyDialog
-from .state import HIST
-from .widgets import ProgressPanel
-from fb_core import network_interfaces
+from ..common import *
+from ..dialogs import AddSourceDialog, NearbyDialog
+from ..state import HIST
+from ..widgets import ProgressPanel
+from ...core.davclient import Cancel, Cancelled, DavClient, DavError
+from ...core.transfer import network_interfaces
 
 # ---------------------------------------------------------------- receiver page
-FAST = ["--timeout", "15s", "--contimeout", "6s", "--retries", "1", "--low-level-retries", "1"]
-
-
-class _Cancel(Exception):
-    pass
-
-
 def _sig(entries):
     """Fingerprint of one folder listing (names, kinds, sizes) used to see whether it changed."""
     return tuple(sorted((e["Name"], bool(e.get("IsDir")), max(e.get("Size", 0), 0)) for e in entries))
@@ -88,7 +81,7 @@ class ReceiverPage(ctk.CTkFrame):
         self.cur = self.env = None
         self.nodes, self.root_entries, self.index = {}, [], None
         self.sigs = {}                                   # folder path -> signature of the listing shown
-        self.proc, self.cancelled, self._sj = None, False, None
+        self.job, self.cancelled, self._sj = None, False, None
         self.working = False                             # a download (incl. its preparation) is running
         self._watch_gen = 0                              # bumped to stop the live-update watcher
         self._refreshing = self._again = False
@@ -184,17 +177,14 @@ class ReceiverPage(ctk.CTkFrame):
         NearbyDialog(self.app, lambda ip, port, name: AddSourceDialog(self.app, self._added, addr=f"{ip}:{port}", name=name))
 
     def quick_scan(self):
-        try:
-            CameraDialog(self.app, lambda t: self._scanned(t))
-        except ImportError:
-            messagebox.showerror(APP_NAME, "Camera scanning needs opencv-python-headless.")
+        AddSourceDialog(self.app, self._added)
 
     def _scanned(self, text):
         d = parse_payload(text)
         if d:
             self._added(d)
         else:
-            messagebox.showerror(APP_NAME, "This QR code is not a Handova code.")
+            show_error(self.app, "This QR code is not a Handova code.")
 
     def _added(self, src):
         self.sources.append(src)
@@ -212,7 +202,7 @@ class ReceiverPage(ctk.CTkFrame):
         idx = int(sel[0])
         src = self.sources[idx]
         AddSourceDialog(self.app, lambda updated: self._save_source_edit(idx, updated),
-                        addr=f"{src['host']}:{src['port']}", name=src.get("name", ""),
+                        addr=source_addr(src), name=src.get("name", ""),
                         pin=src.get("pin", ""), editing=True)
 
     def _save_source_edit(self, idx, src):
@@ -243,47 +233,21 @@ class ReceiverPage(ctk.CTkFrame):
             self.route_info.configure(text="")
             self._refresh_sources()
 
-    # ---- rclone env
-    def _make_env(self, s):
-        o = subprocess.run([state.RCLONE, "obscure", s["pin"]], capture_output=True, text=True,
-                           creationflags=NOWIN).stdout.strip()
-        env = os.environ.copy()
-        cfg = os.path.join(config_dir(), "empty.conf")
-        open(cfg, "a").close()
-        env.update({"RCLONE_CONFIG": cfg, "RCLONE_CONFIG_SRC_TYPE": "webdav",
-                    "RCLONE_CONFIG_SRC_URL": f"http://{s['host']}:{s['port']}", "RCLONE_CONFIG_SRC_VENDOR": "other",
-                    "RCLONE_CONFIG_SRC_USER": AUTH_USER, "RCLONE_CONFIG_SRC_PASS": o})
-        return env
-
-    def _rc_json(self, env, args, track=False, timeout=60):
-        """Run rclone and parse its JSON. -> (ok, data | error text, looks_like_not_found).
-        Always bounded by a timeout so a vanished file or an unreachable sender can never hang the app."""
+    # ---- listing
+    @staticmethod
+    def _ls(client, path, recursive=False, files_only=False, timeout=15, cancel=None):
+        """-> (ok, entries | error text, looks_like_not_found). Every request is bounded by a timeout."""
         try:
-            p = subprocess.Popen([state.RCLONE, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                 encoding="utf-8", errors="replace", creationflags=NOWIN)
-        except OSError as e:
-            return False, str(e), False
-        if track:
-            self.proc = p
-        try:
-            out, err = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            try:
-                p.communicate(timeout=3)
-            except Exception:
-                pass
-            return False, "timed out waiting for the sender", False
-        finally:
-            if track:
-                self.proc = None
-        if p.returncode != 0:
-            low = (err or "").lower()
-            return False, (err or "").strip() or f"rclone exit {p.returncode}", ("not found" in low or "404" in low)
-        try:
-            return True, json.loads(out or "[]"), False
-        except ValueError:
-            return False, "unreadable answer from the sender", False
+            if recursive:
+                return True, client.walk(path, files_only, cancel), False
+            data = client.list(path, timeout, cancel)
+            return True, [e for e in data if not (files_only and e["IsDir"])], False
+        except Cancelled:
+            raise
+        except DavError as e:
+            return False, str(e), e.status == 404
+        except Exception as e:
+            return False, str(e) or type(e).__name__, False
 
     # ---- connect / verify
     def connect(self):
@@ -293,9 +257,6 @@ class ReceiverPage(ctk.CTkFrame):
         self._route_gen += 1
         route_gen = self._route_gen
         self.route_info.configure(text="Checking network route…")
-        if not self.app.need_rclone():
-            self.route_info.configure(text="")
-            return
         self._watch_gen += 1                                # stop watching the previous sender
         idx = int(sel[0])
         s = self.sources[idx]
@@ -308,28 +269,24 @@ class ReceiverPage(ctk.CTkFrame):
 
         def work():
             try:
-                env = self._make_env(s)
+                client = DavClient(s)
                 t0 = time.time()
-                r = subprocess.run([state.RCLONE, "lsjson", "SRC:", "--no-modtime", "--no-mimetype", "--timeout", "8s",
-                                    "--contimeout", "5s", "--retries", "1", "--low-level-retries", "1"], env=env,
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40,
-                                   creationflags=NOWIN)
+                entries = client.list("", timeout=8)
                 ms = int((time.time() - t0) * 1000)
-                if r.returncode != 0:
-                    err = (r.stderr or "").lower()
-                    if "401" in err or "unauthorized" in err or "403" in err:
-                        why = "wrong PIN (or you were blocked)"
-                    elif "429" in err:
-                        why = "too many wrong PINs — wait 5 minutes"
-                    elif any(k in err for k in ("refused", "timeout", "no such host", "deadline", "unreachable")):
-                        why = ("can't reach the sender. Check IP/port and that sharing is on. "
-                               "On the sender's Windows PC use Settings ▸ Firewall ▸ Allow")
-                    else:
-                        why = (r.stderr.strip().splitlines() or ["unknown error"])[-1][:140]
-                    ui(self._conn_result, idx, None, None, why, route_gen)
+                ui(self._conn_result, idx, client, (entries, ms), None, route_gen)
+                ui(self._start_index, idx, client)
+            except DavError as e:
+                if e.status in (401, 403):
+                    why = "wrong PIN (or you were blocked)"
+                elif e.status == 429:
+                    why = "too many wrong PINs — wait 5 minutes"
                 else:
-                    ui(self._conn_result, idx, env, (json.loads(r.stdout or "[]"), ms), None, route_gen)
-                    ui(self._start_index, idx, env)
+                    why = str(e)[:140]
+                ui(self._conn_result, idx, None, None, why, route_gen)
+            except OSError:
+                ui(self._conn_result, idx, None, None,
+                   "can't reach the sender. Check IP/port and that sharing is on. "
+                   "On the sender's Windows PC use Settings ▸ Firewall ▸ Allow", route_gen)
             except Exception as e:
                 ui(self._conn_result, idx, None, None, str(e), route_gen)
         threading.Thread(target=work, daemon=True).start()
@@ -351,8 +308,6 @@ class ReceiverPage(ctk.CTkFrame):
         self.cur, self.env, self.root_entries = idx, env, entries
         self.last_sync = ""
         s = self.sources[idx]
-        # rclone's WebDAV listing can include a blank root placeholder in addition
-        # to actual children. It is not rendered in the tree, so don't count it.
         item_count = len(entries)
         self.conn.configure(text=f"✔  Connected to {s['name']}  ·  {ms} ms  ·  {item_count} item(s)", text_color=OK)
         threading.Thread(target=self._route_worker, args=(idx, route_gen, s["host"], s["port"]),
@@ -378,7 +333,7 @@ class ReceiverPage(ctk.CTkFrame):
         threading.Thread(target=self._build_index, args=(idx, env), daemon=True).start()
 
     def _build_index(self, idx, env):
-        ok, data, _ = self._rc_json(env, ["lsjson", "-R", "--no-modtime", "--no-mimetype", "SRC:"], timeout=180)
+        ok, data, _ = self._ls(env, "", recursive=True)
         rows = [(e["Path"], e.get("IsDir", False), max(e.get("Size", 0), 0)) for e in data] if ok else []
         ui(self._index_ready, idx, rows)
 
@@ -404,7 +359,7 @@ class ReceiverPage(ctk.CTkFrame):
         while gen == self._watch_gen:
             try:
                 if mode == "push":
-                    conn = http.client.HTTPConnection(s["host"], int(s["port"]), timeout=40)
+                    conn = http_conn(s, 40)
                     try:
                         conn.request("GET", f"/__fb__/changes?since={since}&wait=25", headers={"Authorization": auth})
                         r = conn.getresponse()
@@ -459,7 +414,7 @@ class ReceiverPage(ctk.CTkFrame):
     def _refresh_work(self, gen, idx, env, dirs, push):
         listing, bad = {}, False
         for path in sorted(dirs):
-            ok, data, _ = self._rc_json(env, ["lsjson", f"SRC:{path}", "--no-modtime", "--no-mimetype", *FAST], timeout=40)
+            ok, data, _ = self._ls(env, path)
             if ok:
                 listing[path] = data
             elif path == "":
@@ -561,7 +516,7 @@ class ReceiverPage(ctk.CTkFrame):
             path, env = self.nodes[iid][0], self.env
 
             def work():
-                ok, data, nf = self._rc_json(env, ["lsjson", f"SRC:{path}", "--no-modtime", "--no-mimetype", *FAST], timeout=40)
+                ok, data, nf = self._ls(env, path)
                 ui(self._opened, iid, path, ok, data, nf)
             threading.Thread(target=work, daemon=True).start()
 
@@ -628,6 +583,7 @@ class ReceiverPage(ctk.CTkFrame):
             if not picks:
                 return messagebox.showinfo(APP_NAME, "Select files or folders to download.")
         self.working, self.cancelled = True, False
+        self.job = Cancel()
         self.dl_sel.configure(state="disabled")
         self.dl_all.configure(state="disabled")
         self.prog.begin("Checking the files on the sender…")
@@ -635,10 +591,10 @@ class ReceiverPage(ctk.CTkFrame):
                          daemon=True).start()
 
     def _run(self, picks, env, dest, src):
+        job = self.job
         files, missing = {}, []
         t0, done_bytes, total = time.time(), 0, 0
         what = [p or "(everything)" for p, _, _ in picks][:8]
-        lst = None
 
         def log(status):
             HIST.add("received", {"src": src["name"], "host": src["host"], "items": what, "files": len(files),
@@ -650,31 +606,29 @@ class ReceiverPage(ctk.CTkFrame):
             parents = {}
             for path, isdir, size in picks:
                 if self.cancelled:
-                    raise _Cancel()
+                    raise Cancelled()
                 if isdir:
-                    ok, data, nf = self._rc_json(env, ["lsjson", "-R", "--files-only", "--no-modtime", "--no-mimetype",
-                                                       *FAST, f"SRC:{path}"], track=True, timeout=300)
+                    ok, data, nf = self._ls(env, path, recursive=True, files_only=True, cancel=job)
                     if not ok:
                         if nf:
                             missing.append(path or "(everything)")
                             continue
                         raise RuntimeError(data[-200:])
                     for e in data:
-                        files[f"{path}/{e['Path']}" if path else e["Path"]] = max(e.get("Size", 0), 0)
+                        files[f"{path}/{e['Path']}" if path else e["Path"]] = (e["Size"], e["ModTime"])
                 else:
                     par, _, name = path.rpartition("/")
                     if par not in parents:
-                        ok, data, nf = self._rc_json(env, ["lsjson", "--files-only", "--no-modtime", "--no-mimetype",
-                                                           *FAST, f"SRC:{par}"], track=True)
+                        ok, data, nf = self._ls(env, par, files_only=True, cancel=job)
                         if not ok and not nf:
                             raise RuntimeError(data[-200:])
-                        parents[par] = {e["Name"]: max(e.get("Size", 0), 0) for e in data} if ok else {}
+                        parents[par] = {e["Name"]: (e["Size"], e["ModTime"]) for e in data} if ok else {}
                     if name in parents[par]:
                         files[path] = parents[par][name]
                     else:
                         missing.append(path)
             if self.cancelled:
-                raise _Cancel()
+                raise Cancelled()
             if not files:
                 if missing:
                     ui(self._done, "Those files were moved or deleted on the sender — the list was refreshed.", False)
@@ -684,39 +638,17 @@ class ReceiverPage(ctk.CTkFrame):
                 return
 
             # 2) copy
-            total = sum(files.values())
-            lst = tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt", encoding="utf-8")
-            lst.write("\n".join(files) + "\n")
-            lst.close()
+            total = sum(size for size, _ in files.values())
             os.makedirs(dest, exist_ok=True)
-            cmd = [state.RCLONE, "copy", "SRC:", dest, "--files-from-raw", lst.name, "--use-json-log", "-v",
-                   "--stats", "500ms", "--transfers", "4", "--retries", "2", "--low-level-retries", "3",
-                   "--timeout", "30s", "--contimeout", "8s"]
-            self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                         encoding="utf-8", errors="replace", creationflags=NOWIN)
-            if self.cancelled:
-                self.proc.terminate()
             ui(self.prog.begin, f"Downloading {len(files)} file(s)" + (f"  ({len(missing)} skipped: moved or deleted)" if missing else ""))
-            errs = []
-            for line in self.proc.stderr:
-                try:
-                    j = json.loads(line)
-                except ValueError:
-                    continue
-                if "stats" in j:
-                    s = j["stats"]
-                    done_bytes = s.get("bytes", 0)
-                    names = ", ".join(t.get("name", "").rsplit("/", 1)[-1] for t in (s.get("transferring") or [])[:2])
-                    ui(self.prog.update_stats, done_bytes, total, s.get("speed", 0), s.get("eta"),
-                       f"{s.get('transfers', 0)} of {len(files)} files   ·   {names}")
-                elif j.get("level") == "error":
-                    errs.append(j.get("msg", ""))
-            self.proc.wait()
-            rc = self.proc.returncode
-            if self.cancelled:
-                log("cancelled")
-                ui(self._done, "Cancelled", False)
-            elif rc == 0:
+
+            def stats(done, all_bytes, speed, eta, count, names):
+                nonlocal done_bytes
+                done_bytes = done
+                ui(self.prog.update_stats, done, all_bytes, speed, eta, f"{count} of {len(files)} files   ·   {names}")
+
+            done_bytes, errs, gone = env.download(files, dest, job, stats)
+            if not errs:
                 done_bytes = total
                 log("complete")
                 note = f"   ({len(missing)} item(s) skipped: moved or deleted on the sender)" if missing else ""
@@ -725,24 +657,17 @@ class ReceiverPage(ctk.CTkFrame):
                     ui(self._after_missing)
             else:
                 log("failed")
-                gone = any("not found" in m.lower() or "404" in m for m in errs)
                 if gone:
                     ui(self._done, "Some files were moved or deleted on the sender while downloading — list refreshed.", False)
                     ui(self._after_missing)
                 else:
-                    ui(self._done, "Failed: " + (errs[-1] if errs else f"rclone exit {rc}"), False)
-        except _Cancel:
+                    ui(self._done, "Failed: " + errs[-1], False)
+        except Cancelled:
             log("cancelled")
             ui(self._done, "Cancelled", False)
         except Exception as e:
             log("cancelled" if self.cancelled else "failed")
             ui(self._done, "Cancelled" if self.cancelled else f"Failed: {e}", False)
-        finally:
-            if lst:
-                try:
-                    os.unlink(lst.name)
-                except OSError:
-                    pass
 
     def _after_missing(self):
         if self.cur is not None:
@@ -750,7 +675,7 @@ class ReceiverPage(ctk.CTkFrame):
 
     def _done(self, msg, ok):
         self.working = False
-        self.proc = None
+        self.job = None
         self.prog.idle(msg)
         if ok:
             self.prog.bar.set(1)
@@ -763,12 +688,8 @@ class ReceiverPage(ctk.CTkFrame):
             return
         if messagebox.askyesno(APP_NAME, "Cancel the download?"):
             self.cancelled = True
-            p = self.proc
-            if p:
-                try:
-                    p.terminate()
-                except Exception:
-                    pass
+            if self.job:
+                self.job.set()
 
     def busy(self):
         return self.working
@@ -776,9 +697,5 @@ class ReceiverPage(ctk.CTkFrame):
     def shutdown(self):
         self._watch_gen += 1
         self.cancelled = True
-        p = self.proc
-        if p:
-            try:
-                p.terminate()
-            except Exception:
-                pass
+        if self.job:
+            self.job.set()

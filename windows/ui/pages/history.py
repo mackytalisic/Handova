@@ -1,6 +1,6 @@
 """The History tab: sent/received transfer log, backed by fb_core's shared History store."""
-from .common import *
-from .state import HIST
+from ..common import *
+from ..state import HIST
 
 # ---------------------------------------------------------------- history page
 RESULT = {"complete": ("✔ Complete", "ok"), "interrupted": ("⚠ Interrupted", "warn"),

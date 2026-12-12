@@ -1,11 +1,12 @@
 """
 All pop-up / child windows: the shared Dialog base class (see its docstring for the open/close
-fix) plus every concrete dialog -- Settings, Scan QR (CameraDialog), the QR share window, the
+fix) plus every concrete dialog -- Settings, optional camera scanner, the QR share window, the
 "add a sender" flow, Tailscale / nearby-device pickers, the close-behaviour prompt, the missing-
-rclone prompt, and the connection how-to guide.
+dufs prompt, and the connection how-to guide.
 """
 from . import state
 from .common import *
+from ..utils.diagnostics import log_diagnostic, recent_diagnostics
 
 # ---------------------------------------------------------------- dialogs
 class Dialog(ctk.CTkToplevel):
@@ -208,16 +209,16 @@ class Dialog(ctk.CTkToplevel):
 
 
 class QRShowDialog(Dialog):
-    def __init__(self, app, host, port, pin, name=""):
+    def __init__(self, app, host, port, pin, name="", url=""):
         super().__init__(app, "Share with QR", 420, 600)
-        self.host, self.port, self.pin = host, port, pin
+        self.host, self.port, self.pin, self.url = host, port, pin, url
         self.name = name or socket.gethostname()
         self.label("Scan to connect", font=F(18, True)).pack(anchor="w", padx=24, pady=(20, 2))
         self.label("Open Handova ▸ Receive ▸ QR on the other device,\nor use the phone-browser code.",
                    text_color=MUTED, justify="left").pack(anchor="w", padx=24)
         self.seg = ctk.CTkSegmentedButton(self, values=["Handova app", "Phone browser"], command=self.render,
                                           selected_color=ACCENT, unselected_color=CARD2, fg_color=CARD2)
-        self.seg.set("Handova app")
+        self.seg.set("Phone browser" if url else "Handova app")
         self.seg.pack(padx=24, pady=14, fill="x")
         self.img = ctk.CTkLabel(self, text="")
         self.img.pack(pady=4)
@@ -227,9 +228,14 @@ class QRShowDialog(Dialog):
         row.pack(pady=16)
         button(row, "💾 Save image", self.save, "ghost", 130).pack(side="left", padx=4)
         button(row, "Close", self.destroy, "primary", 100).pack(side="left", padx=4)
-        self.render("Handova app")
+        self.render("Phone browser" if url else "Handova app")
 
     def payload(self, mode):
+        if self.url:                                          # public https link
+            if mode == "Handova app":                         # same link + PIN: Handova on a PC reads it; a browser ignores the PIN
+                from urllib.parse import quote
+                return f"{self.url}/?pin={quote(self.pin)}&name={quote(self.name)}"
+            return self.url
         if mode == "Handova app":
             return make_payload(self.host, self.port, self.pin, self.name)
         return f"http://{self.host}:{self.port}/"
@@ -242,89 +248,14 @@ class QRShowDialog(Dialog):
         if mode == "Handova app":
             self.caption.configure(text=f"{self.host}:{self.port}   •   PIN {self.pin}")
         else:
-            self.caption.configure(text=f"http://{self.host}:{self.port}/\nUser: {AUTH_USER}   Password (PIN): {self.pin}")
+            where = self.url or f"http://{self.host}:{self.port}/"
+            self.caption.configure(text=f"{where}\nUser: {AUTH_USER}   Password (PIN): {self.pin}")
 
     def save(self):
         p = filedialog.asksaveasfilename(defaultextension=".png", initialfile="handova-qr.png",
                                          filetypes=[("PNG", "*.png")], parent=self)
         if p:
             self.pil.save(p)
-
-
-class CameraDialog(Dialog):
-    def __init__(self, app, on_result, owner=None):
-        super().__init__(app, "Scan QR", 540, 500, owner=owner)
-        try:
-            import cv2
-        except Exception as e:
-            self.destroy()
-            messagebox.showerror(APP_NAME, f"Camera scanning isn't available: {e}\n\nUse “Import QR image” instead.",
-                                 parent=owner or app)
-            return
-        self.cv2, self.on_result = cv2, on_result
-        self.label("Point the camera at the sender's QR code", font=F(15, True)).pack(anchor="w", padx=24, pady=(18, 8))
-        self.view = ctk.CTkLabel(self, text="Opening camera…", width=480, height=360, fg_color=CARD2, corner_radius=10)
-        self.view.pack(padx=24)
-        button(self, "Cancel", self.close, "ghost", 100).pack(pady=14)
-        self.cap = None
-        self.det = cv2.QRCodeDetector()
-        self.running = True
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        threading.Thread(target=self._open_camera, daemon=True).start()
-
-    def _open_camera(self):
-        try:
-            cap = self.cv2.VideoCapture(0, self.cv2.CAP_DSHOW) if os.name == "nt" else self.cv2.VideoCapture(0)
-        except Exception:
-            cap = None
-        ui(self._camera_ready, cap)
-
-    def _camera_ready(self, cap):
-        if getattr(self, "_fb_closed", False) or not self.winfo_exists():
-            try:
-                if cap:
-                    cap.release()
-            except Exception:
-                pass
-            return
-        self.cap = cap
-        if not cap or not cap.isOpened():
-            try:
-                if cap:
-                    cap.release()
-            except Exception:
-                pass
-            self.cap = None
-            self.view.configure(text="No camera found.\nUse “Import QR image” instead.")
-            self.running = False
-        else:
-            self.after(60, self.tick)
-
-    def tick(self):
-        if not self.running or not self.cap:
-            return
-        ok, frame = self.cap.read()
-        if ok:
-            data, _, _ = self.det.detectAndDecode(frame)
-            if data:
-                self.close()
-                self.on_result(data)
-                return
-            rgb = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB)
-            im = Image.fromarray(rgb).resize((480, 360))
-            ci = ctk.CTkImage(im, size=(480, 360))
-            self.view.configure(image=ci, text="")
-            self.view.image = ci
-        self.after(40, self.tick)
-
-    def close(self):
-        self.running = False
-        try:
-            if self.cap:
-                self.cap.release()
-        except Exception:
-            pass
-        self.destroy()
 
 
 class TailscaleDialog(Dialog):
@@ -450,7 +381,7 @@ class NearbyDialog(Dialog):
     def _show(self, res):
         if not self.winfo_exists():
             return
-        from fb_core import KIND_LABEL
+        from ..core.transfer import KIND_LABEL
         self.bar.set(1)
         for r in res:
             self.tree.insert("", "end", iid=f"{r['ip']}:{r['port']}",
@@ -477,17 +408,39 @@ class NearbyDialog(Dialog):
 class AddSourceDialog(Dialog):
     def __init__(self, app, on_ok, addr="", name="", owner=None, pin="", editing=False):
         title = "Edit sender" if editing else "Add sender"
-        super().__init__(app, title, 540, 500, owner=owner)
+        super().__init__(app, title, 540, 700, owner=owner)
         self.on_ok = on_ok
         self.label(title, font=F(18, True)).pack(anchor="w", padx=26, pady=(20, 2))
         self.label("Scan a QR code, find a sender nearby, or edit the details below.",
                    text_color=MUTED).pack(anchor="w", padx=26)
         row = ctk.CTkFrame(self, fg_color="transparent")
         row.pack(fill="x", padx=26, pady=14)
-        button(row, "📷 Scan QR", self.scan, "ghost", 110).pack(side="left")
-        button(row, "🖼 Image", self.import_img, "ghost", 90).pack(side="left", padx=6)
+        button(row, "🖼 Image", self.import_img, "ghost", 90).pack(side="left")
+        button(row, "📋 Paste", self.paste_img, "ghost", 90).pack(side="left", padx=6)
         button(row, "📡 Nearby", self.nearby, "ghost", 100).pack(side="left")
         button(row, "Tailscale", self.ts, "ghost", 100).pack(side="left", padx=6)
+        cam = ctk.CTkFrame(self, fg_color="transparent")
+        cam.pack(fill="x", padx=26, pady=(0, 4))
+        self.camera_menu = ctk.CTkOptionMenu(cam, values=["Searching for cameras…"], height=34, font=F(12),
+                                             fg_color=CARD2, button_color=LINE, button_hover_color=ACCENT,
+                                             text_color=TEXT, dynamic_resizing=False)
+        self.camera_menu.pack(side="left", fill="x", expand=True)
+        self.camera_menu.configure(state="disabled")
+        self.camera_scan_btn = button(cam, "Scan", self.scan, "ghost", 64)
+        self.camera_scan_btn.pack(side="left", padx=(6, 0))
+        self.camera_scan_btn.configure(state="disabled")
+        self.camera_stop_btn = button(cam, "Stop", self.stop_camera, "flat", 56)
+        self.camera_stop_btn.pack(side="left", padx=(4, 0))
+        self.camera_stop_btn.configure(state="disabled")
+        self.camera_view = ctk.CTkLabel(self, text="", width=224, height=168, fg_color=CARD2, corner_radius=8)
+        self.camera_status = ctk.CTkLabel(self, text="Searching for cameras…", text_color=MUTED, font=F(11), anchor="w")
+        self.camera_status.pack(fill="x", padx=26, pady=(0, 4))
+        self._camera = None
+        self._camera_names = []
+        self._camera_frame_pending = False
+        self._camera_cancelled = False
+        self.bind("<Destroy>", self._camera_destroyed, add="+")
+        self._load_cameras()
         self.label("Address  (ip:port)").pack(anchor="w", padx=26)
         self.addr = entry(self, placeholder_text=f"192.168.1.20:{DEFAULT_PORT}")
         self.addr.pack(fill="x", padx=26, pady=(2, 10))
@@ -510,15 +463,130 @@ class AddSourceDialog(Dialog):
     def fill(self, text):
         d = parse_payload(text)
         if not d:
-            return messagebox.showerror(APP_NAME, "This QR code is not a Handova code.", parent=self)
+            return show_error(self.app, "This QR code is not a Handova code.", owner=self)
         self.on_ok(d)
         self.destroy()
 
+    def _load_cameras(self):
+        def work():
+            try:
+                from ..utils.camera_scanner import list_cameras
+                names, error = list_cameras(), None
+            except Exception as exc:
+                names, error = [], exc
+            ui(self._cameras_loaded, names, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cameras_loaded(self, names, error):
+        if not self.winfo_exists():
+            return
+        if error:
+            log_diagnostic("Camera list", f"{type(error).__name__}: {error}")
+        if not names:
+            self.camera_menu.configure(values=["No camera found"])
+            self.camera_menu.set("No camera found")
+            self.camera_status.configure(text="No camera found. Plug in or start a virtual/phone camera, or use Image/Paste.",
+                                         text_color=WARN)
+            return
+        seen, labels = {}, []
+        for name in names:                         # keep duplicate device names distinguishable
+            seen[name] = seen.get(name, 0) + 1
+            labels.append(name if seen[name] == 1 else f"{name} ({seen[name]})")
+        self._camera_names = labels
+        self.camera_menu.configure(values=labels, state="normal", command=self._camera_picked)
+        # Prefer a phone/virtual camera when one is present, otherwise the first device.
+        pick = next((i for i, n in enumerate(labels) if any(k in n.lower() for k in ("virtual", "phone", "droidcam", "iriun", "camo", "poco"))), 0)
+        self.camera_menu.set(labels[pick])
+        self.camera_scan_btn.configure(state="normal")
+        self.camera_status.configure(text="Pick a camera and press Scan. Hold a Handova QR code in view.", text_color=MUTED)
+
+    def _camera_picked(self, _label):
+        if self._camera and self._camera.alive():  # switch camera while scanning
+            self._start_camera()
+
     def scan(self):
+        self._start_camera()
+
+    def _start_camera(self):
+        label = self.camera_menu.get()
+        if label not in self._camera_names:
+            return
+        previous = self._camera
+        if previous:
+            previous.stop()
+        from ..utils.camera_scanner import CameraScanner
+        self._camera_cancelled = False
+        self.camera_scan_btn.configure(state="disabled")
+        self.camera_stop_btn.configure(state="normal")
+        self.camera_view.pack(pady=(0, 4), before=self.camera_status)
+        self.camera_status.configure(text="Starting camera…", text_color=MUTED)
+        scanner = None
+
+        def on_frame(img):
+            if not self._camera_frame_pending:
+                self._camera_frame_pending = True
+                ui(self._camera_show, scanner, img)
+
+        def on_code(text):
+            ui(self._camera_done, scanner, text, None)
+
+        def on_error(exc):
+            ui(self._camera_done, scanner, "", exc)
+        scanner = self._camera = CameraScanner(self._camera_names.index(label), on_frame, on_code, on_error,
+                                               previous=previous)
+
+    def _camera_show(self, scanner, img):
+        self._camera_frame_pending = False
+        if scanner is not self._camera or not self.winfo_exists():
+            return
+        photo = ctk.CTkImage(light_image=img, dark_image=img, size=(224, max(1, round(224 * img.height / img.width))))
+        self.camera_view.configure(image=photo)
+        self.camera_view.image = photo
+        self.camera_status.configure(text="Scanning… hold a Handova QR code in view.", text_color=MUTED)
+
+    def _camera_done(self, scanner, text, error):
+        if scanner is not self._camera or not self.winfo_exists():
+            return
+        self._camera = None
+        self._reset_camera_ui()
+        if text:
+            self.camera_status.configure(text="Handova QR code detected.", text_color=OK)
+            return self.fill(text)
+        log_diagnostic("Camera scanner", f"{type(error).__name__}: {error}")
+        self.camera_status.configure(text="Camera could not start. See Settings > Diagnostics & Logs.", text_color=WARN)
+        show_error(self.app, "The camera could not be opened. Close other apps using it, or pick another camera.",
+                   details=str(error), owner=self)
+
+    def _reset_camera_ui(self):
+        self.camera_view.configure(image=None)
+        self.camera_view.image = None
+        self.camera_view.pack_forget()
+        self.camera_scan_btn.configure(state="normal")
+        self.camera_stop_btn.configure(state="disabled")
+
+    def stop_camera(self):
+        if self._camera:
+            self._camera.stop()
+            self._camera = None
+            self._reset_camera_ui()
+            self.camera_status.configure(text="Camera scan stopped.", text_color=MUTED)
+
+    def _camera_destroyed(self, event):
+        if event.widget is self and self._camera:
+            self._camera.stop()
+            self._camera = None
+
+    def paste_img(self):
         try:
-            CameraDialog(self.app, lambda t: self.fill(t), owner=self)
-        except ImportError:
-            messagebox.showerror(APP_NAME, "Camera scanning needs opencv-python-headless.", parent=self)
+            text = decode_qr_clipboard()
+        except ImportError as e:
+            return show_error(self.app, "Clipboard QR support is unavailable.", details=str(e), owner=self)
+        except Exception as e:
+            return show_error(self.app, "Could not read a QR code from the clipboard.", details=str(e), owner=self)
+        if text:
+            self.fill(text)
+        else:
+            messagebox.showwarning(APP_NAME, "Copy a QR image or Handova address first, then click Paste.", parent=self)
 
     def import_img(self):
         p = filedialog.askopenfilename(parent=self, filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.webp")])
@@ -526,7 +594,7 @@ class AddSourceDialog(Dialog):
             try:
                 t = decode_qr_image(p)
             except ImportError:
-                return messagebox.showerror(APP_NAME, "QR import needs opencv-python-headless.", parent=self)
+                return show_error(self.app, "QR image decoding needs pyzbar and Pillow.", owner=self)
             if t:
                 self.fill(t)
             else:
@@ -549,7 +617,7 @@ class AddSourceDialog(Dialog):
         a, pin = self.addr.get().strip(), self.pin.get().strip()
         d = parse_payload(f"{a} {pin}") if a and pin else parse_payload(a)
         if not d:
-            return messagebox.showerror(APP_NAME, "Address and PIN are required.", parent=self)
+            return show_error(self.app, "Address and PIN are required.", owner=self)
         if self.name.get().strip():
             d["name"] = self.name.get().strip()
         self.on_ok(d)
@@ -603,15 +671,26 @@ class SettingsDialog(Dialog):
             app.settings.get("close_action", "ask")])
         self.close.pack(anchor="w", padx=16, pady=(4, 20))
 
-        # -- rclone
-        lab("rclone", font=F(14, True))
+        # -- public link method
+        lab("Public link method", font=F(14, True))
+        self.tunnel = ctk.CTkOptionMenu(body, values=list(self.TUNNEL_CHOICES), fg_color=CARD2, button_color=LINE,
+                                        button_hover_color="#3a4252", command=self.set_tunnel, width=320)
+        self.tunnel.set(next(k for k, v in self.TUNNEL_CHOICES.items()
+                             if v == app.settings.get("tunnel_provider", "cloudflare")))
+        self.tunnel.pack(anchor="w", padx=16, pady=(4, 2))
+        lab("Cloudflare downloads a small helper (about 53 MiB) the first time. SSH uses the OpenSSH client built "
+            "into Windows 10/11, so nothing is downloaded. Cloudflare falls back to SSH if it fails (download problem, rate limit). "
+            "Applies to the next public link.", text_color=MUTED, font=F(12), wraplength=520, pady=(0, 20))
+
+        # -- dufs
+        lab("dufs", font=F(14, True))
         self.rc_state = lab("Checking…", text_color=MUTED, wraplength=520)
         self.rc_loading = ctk.CTkProgressBar(body, mode="indeterminate", height=5, progress_color=ACCENT)
         self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
         self.rc_loading.start()
-        self.rc_entry = entry(body, placeholder_text=r"C:\path\to\rclone.exe   (leave empty for automatic)")
-        if app.settings.get("rclone_path"):
-            self.rc_entry.insert(0, app.settings["rclone_path"])
+        self.rc_entry = entry(body, placeholder_text=r"C:\path\to\dufs.exe   (leave empty for automatic)")
+        if app.settings.get("dufs_path"):
+            self.rc_entry.insert(0, app.settings["dufs_path"])
         self.rc_entry.pack(fill="x", padx=16, pady=(8, 6))
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(anchor="w", padx=16)
@@ -659,12 +738,20 @@ class SettingsDialog(Dialog):
         lab("Same Wi-Fi / router, LAN cable, phone hotspot, Bluetooth network, Tailscale.", text_color=MUTED,
             font=F(12), wraplength=520)
         button(body, "How do I connect?", lambda: NetworkGuideDialog(self.app, owner=self), "ghost", 160).pack(anchor="w", padx=16, pady=8)
+        button(body, "Diagnostics & logs", lambda: DiagnosticsDialog(self.app, owner=self), "ghost", 180).pack(
+            anchor="w", padx=16, pady=(4, 12))
+
+    TUNNEL_CHOICES = {"Cloudflare (downloads a helper once)": "cloudflare", "SSH (no download)": "ssh"}
+
+    def set_tunnel(self, v):
+        self.app.settings["tunnel_provider"] = self.TUNNEL_CHOICES[v]
+        save_json("settings.json", self.app.settings)
 
     def set_close(self, v):
         self.app.settings["close_action"] = {"Ask every time": "ask", "Run in background": "tray", "Quit": "quit"}[v]
         save_json("settings.json", self.app.settings)
 
-    # ---- rclone
+    # ---- dufs
     def refresh_rc(self):
         try:
             self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
@@ -672,13 +759,13 @@ class SettingsDialog(Dialog):
         except Exception:
             pass
         def work():
-            path = state.RCLONE
-            ver = rclone_version(path) if path else None
-            src = rclone_source(path, self.app.settings.get("rclone_path"))
+            path = state.DUFS
+            ver = dufs_version(path) if path else None
+            src = dufs_source(path, self.app.settings.get("dufs_path"))
             if ver:
                 ui(self._rc_show, f"{ver}\n{path}\nSource: {src}", MUTED)
             else:
-                ui(self._rc_show, "rclone not found — locate it with Browse… or install it (winget install Rclone.Rclone).", WARN)
+                ui(self._rc_show, "dufs not found — locate it with Browse… or install it (winget install sigoden.Dufs).", WARN)
         threading.Thread(target=work, daemon=True).start()
 
     def _rc_show(self, text, color):
@@ -691,8 +778,8 @@ class SettingsDialog(Dialog):
             self.rc_state.configure(text=text, text_color=color)
 
     def rc_browse(self):
-        p = filedialog.askopenfilename(parent=self, title="Select rclone executable",
-                                       filetypes=[("rclone", "rclone.exe rclone"), ("All files", "*.*")])
+        p = filedialog.askopenfilename(parent=self, title="Select dufs executable",
+                                       filetypes=[("dufs", "dufs.exe dufs"), ("All files", "*.*")])
         if p:
             self.rc_entry.delete(0, "end")
             self.rc_entry.insert(0, os.path.normpath(p))
@@ -702,7 +789,7 @@ class SettingsDialog(Dialog):
         if not p:
             return self.rc_auto()
         if os.path.isdir(p):
-            for n in ("rclone.exe", "rclone"):
+            for n in ("dufs.exe", "dufs"):
                 if os.path.isfile(os.path.join(p, n)):
                     p = os.path.join(p, n)
                     break
@@ -714,21 +801,21 @@ class SettingsDialog(Dialog):
             pass
 
         def work():
-            ver = rclone_version(p) if os.path.isfile(p) else None
+            ver = dufs_version(p) if os.path.isfile(p) else None
             ui(self._rc_applied, p, ver)
         threading.Thread(target=work, daemon=True).start()
 
     def _rc_applied(self, p, ver):
         if not ver:
             self.refresh_rc()
-            return messagebox.showerror(APP_NAME, "That file did not respond like rclone (“rclone version” failed).", parent=self)
-        self.app.set_rclone(p, custom=True)
+            return show_error(self.app, "That file did not respond like dufs (“dufs --version” failed).", owner=self)
+        self.app.set_dufs(p, custom=True)
         self.rc_entry.delete(0, "end")
         self.rc_entry.insert(0, p)
         self.refresh_rc()
 
     def rc_auto(self):
-        self.app.set_rclone(None, custom=False)
+        self.app.set_dufs(None, custom=False)
         self.rc_entry.delete(0, "end")
         self.refresh_rc()
 
@@ -785,52 +872,317 @@ class SettingsDialog(Dialog):
         self.app.fw_action(self._p(), add, self.refresh_fw)
 
 
-class RcloneMissingDialog(Dialog):
+class DufsMissingDialog(Dialog):
     def __init__(self, app):
-        super().__init__(app, "rclone needed", 520, 360)
-        self.label("rclone wasn't found", font=F(18, True)).pack(anchor="w", padx=26, pady=(22, 4))
-        self.label("Handova uses rclone to move the files. Point it at an existing rclone.exe, "
-                   "or let Windows install it.", text_color=MUTED, wraplength=470, justify="left").pack(anchor="w", padx=26)
+        super().__init__(app, "dufs needed", 520, 540)
+        self.label("dufs wasn't found", font=F(18, True)).pack(anchor="w", padx=26, pady=(22, 4))
+        self.label("Handova uses dufs to send files. It can download the official copy for you "
+                   "(about 2 MB, checked against GitHub's published checksum), or you can point it at one you already have.",
+                   text_color=MUTED, wraplength=470, justify="left").pack(anchor="w", padx=26)
         self.msg = self.label("", text_color=WARN, wraplength=470, justify="left")
         self.msg.pack(anchor="w", padx=26, pady=(8, 0))
+        self.bar = ctk.CTkProgressBar(self, height=8, progress_color=ACCENT, fg_color=CARD2)
+        self.bar.set(0)
+        self.copy_btn = button(self, "Copy error", self._copy, "ghost", 110)
+        self.err_text = ""
         button(self, "Close", self.destroy, "flat", 80).pack(side="bottom", pady=16)
-        col = ctk.CTkFrame(self, fg_color="transparent")
+        col = self.col = ctk.CTkFrame(self, fg_color="transparent")
         col.pack(fill="x", padx=26, pady=16)
-        button(col, "Locate rclone.exe…", self.locate, "primary").pack(fill="x", pady=4)
+        self.auto_btn = button(col, "⬇  Download and set up automatically", self.auto, "primary")
+        self.auto_btn.pack(fill="x", pady=4)
+        button(col, "Locate dufs.exe…", self.locate, "ghost").pack(fill="x", pady=4)
         button(col, "Install with winget", self.install, "ghost").pack(fill="x", pady=4)
         button(col, "↻  Re-detect", self.redetect, "ghost").pack(fill="x", pady=4)
 
+    # -- automatic download
+    def auto(self):
+        from ..core import netsetup
+        self.auto_btn.configure(state="disabled", text="Downloading…")
+        self.copy_btn.pack_forget()
+        self.msg.configure(text="Contacting GitHub…", text_color=MUTED)
+        self.bar.set(0)
+        self.bar.pack(fill="x", padx=26, before=self.col)
+
+        def progress(done, total):
+            ui(self._progress, done, total)
+
+        def work():
+            try:
+                path, ver, verified = netsetup.install_dufs(progress)
+                if not dufs_version(path):
+                    raise netsetup.InstallError("dufs was downloaded but did not run (“dufs --version” failed). "
+                                                "Antivirus may have blocked it.")
+                ui(self._installed, path, ver, verified)
+            except Exception as e:
+                ui(self._install_failed, str(e) if isinstance(e, netsetup.InstallError) else f"{type(e).__name__}: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _progress(self, done, total):
+        if not self.winfo_exists():
+            return
+        if total:
+            self.bar.set(done / total)
+        self.msg.configure(text=f"Downloading dufs… {human(done)}" + (f" of {human(total)}" if total else ""),
+                           text_color=MUTED)
+
+    def _installed(self, path, ver, verified):
+        self.app.set_dufs(path, custom=True)
+        if self.winfo_exists():
+            self.destroy()
+
+    def _install_failed(self, text):
+        if not self.winfo_exists():
+            return
+        self.bar.pack_forget()
+        self.auto_btn.configure(state="normal", text="⬇  Try the automatic download again")
+        self.err_text = text
+        self.msg.configure(text=text, text_color=WARN)
+        self.copy_btn.pack(anchor="w", padx=26, before=self.col)
+
+    def _copy(self):
+        copy_text(self, self.err_text)
+        self.copy_btn.configure(text="Copied ✓")
+
     def locate(self):
-        p = filedialog.askopenfilename(parent=self, title="Select rclone executable",
-                                       filetypes=[("rclone", "rclone.exe rclone"), ("All files", "*.*")])
+        p = filedialog.askopenfilename(parent=self, title="Select dufs executable",
+                                       filetypes=[("dufs", "dufs.exe dufs"), ("All files", "*.*")])
         if not p:
             return
 
         def work():
-            ver = rclone_version(p)
+            ver = dufs_version(p)
             ui(self._located, p, ver)
         threading.Thread(target=work, daemon=True).start()
 
     def _located(self, p, ver):
         if ver:
-            self.app.set_rclone(p, custom=True)
+            self.app.set_dufs(p, custom=True)
             self.destroy()
         elif self.winfo_exists():
-            self.msg.configure(text="That file didn't respond like rclone.")
+            self.msg.configure(text="That file didn't respond like dufs.", text_color=WARN)
 
     def install(self):
         try:
-            subprocess.Popen(["winget", "install", "-e", "--id", "Rclone.Rclone", "--accept-source-agreements",
+            subprocess.Popen(["winget", "install", "-e", "--id", "sigoden.Dufs", "--accept-source-agreements",
                               "--accept-package-agreements"], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             self.msg.configure(text="Installing in a new window… when it finishes, click Re-detect.", text_color=MUTED)
         except Exception:
-            self.msg.configure(text="winget isn't available. Download rclone from rclone.org and use Locate.", text_color=WARN)
+            self.msg.configure(text="winget isn't available. Use the automatic download instead.", text_color=WARN)
 
     def redetect(self):
-        if self.app.redetect_rclone():
+        if self.app.redetect_dufs():
             self.destroy()
         else:
             self.msg.configure(text="Still not found. You may need to restart Handova after installing.", text_color=WARN)
+
+
+class DiagnosticsDialog(Dialog):
+    def __init__(self, app, owner=None):
+        super().__init__(app, "Diagnostics & Logs", 760, 540, owner=owner)
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", fill="x", padx=24, pady=16)
+        button(row, "Refresh", self.refresh, "ghost", 100).pack(side="left")
+        button(row, "Copy logs", self.copy, "ghost", 110).pack(side="left", padx=8)
+        button(row, "Close", self.destroy, "primary", 90).pack(side="right")
+        self.box = ctk.CTkTextbox(
+            self, fg_color=CARD2, text_color=TEXT,
+            font=ctk.CTkFont(family="Consolas", size=12), wrap="word")
+        self.box.pack(fill="both", expand=True, padx=24, pady=(10, 0))
+        self.refresh()
+
+    def refresh(self):
+        lines = recent_diagnostics()
+        self.box.configure(state="normal")
+        self.box.delete("1.0", "end")
+        self.box.insert("1.0", "\n".join(lines) if lines else "No diagnostics have been recorded.")
+        self.box.configure(state="disabled")
+
+    def copy(self):
+        copy_text(self, self.box.get("1.0", "end").strip())
+
+
+# ---------------------------------------------------------------- errors you can copy
+class ErrorDialog(Dialog):
+    """Replaces the native message box for errors: the text is selectable and has a Copy button."""
+
+    def __init__(self, app, message, details="", title=None, owner=None, kind="error"):
+        warn = kind == "warning"
+        super().__init__(app, title or APP_NAME, 560, 360, owner=owner)
+        self.text = message + (("\n\n" + details) if details else "")
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.pack(fill="x", padx=24, pady=(20, 8))
+        ctk.CTkLabel(head, text="⚠" if warn else "✖", font=F(22, True), text_color=WARN if warn else BAD,
+                     width=34).pack(side="left")
+        ctk.CTkLabel(head, text=title or ("Something needs attention" if warn else "Something went wrong"),
+                     font=F(16, True), anchor="w").pack(side="left", padx=8)
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", fill="x", padx=24, pady=16)
+        self.copy_btn = button(row, "⧉  Copy error", self.copy, "ghost", 130)
+        self.copy_btn.pack(side="left")
+        button(row, "OK", self.destroy, "primary", 90).pack(side="right")
+        box = ctk.CTkTextbox(self, fg_color=CARD2, text_color=TEXT, font=ctk.CTkFont(family="Consolas", size=12),
+                             corner_radius=10, wrap="word", border_width=1, border_color=LINE)
+        box.pack(fill="both", expand=True, padx=24)
+        box.insert("1.0", self.text)
+        box.configure(state="disabled")                       # read-only, but still selectable (Ctrl+C works)
+
+    def copy(self):
+        copy_text(self, self.text)
+        self.copy_btn.configure(text="✓  Copied")
+
+
+# ---------------------------------------------------------------- how should people reach this share?
+class ShareOptionsDialog(Dialog):
+    MODES = (
+        ("auto", "Automatic (recommended)",
+         "Sets up the firewall, asks your router to open the port, and if your ISP or router makes that "
+         "impossible, creates a free public https link instead."),
+        ("direct", "Router port only",
+         "Firewall + router port forwarding. No public link. Needs a router with UPnP and an ISP that gives you a real public IP."),
+        ("link", "Public link only",
+         "No router changes at all. Creates a free https link that works from any network, even behind CGNAT."),
+        ("local", "Local network / VPN only",
+         "Nothing is opened to the internet. Only devices on the same Wi-Fi / LAN / Tailscale can connect."),
+    )
+
+    def __init__(self, app, share_name, port, on_ok, default="auto"):
+        super().__init__(app, "Start sharing", 560, 580)
+        self.on_ok = on_ok
+        self.label(f"How should people reach “{share_name}”?", font=F(17, True), wraplength=500,
+                   justify="left").pack(anchor="w", padx=26, pady=(20, 2))
+        self.label(f"Port {port}. Handova does the setup for you; you only choose how far it may go.",
+                   text_color=MUTED, wraplength=500, justify="left").pack(anchor="w", padx=26, pady=(0, 10))
+        self.mode = ctk.StringVar(value=default if default in {m for m, _, _ in self.MODES} else "auto")
+        # buttons first so they can never be pushed out of view
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", fill="x", padx=26, pady=16)
+        self.remember = ctk.CTkCheckBox(row, text="Don't ask again", font=F(12), fg_color=ACCENT, hover_color=ACCENT_H)
+        self.remember.pack(side="left")
+        button(row, "▶  Start sharing", self.go, "primary", 150).pack(side="right")
+        button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
+        self.label("Anyone who has the address AND the PIN can download. Direct connections are not encrypted; "
+                   "the public link is encrypted (https) between visitors and the link service.",
+                   text_color=MUTED, font=F(11), wraplength=500, justify="left").pack(side="bottom", anchor="w", padx=26)
+        for key, title, desc in self.MODES:
+            f = ctk.CTkFrame(self, fg_color=CARD2, corner_radius=10)
+            f.pack(fill="x", padx=26, pady=4)
+            ctk.CTkRadioButton(f, text=title, variable=self.mode, value=key, font=F(13, True),
+                               fg_color=ACCENT, hover_color=ACCENT_H).pack(anchor="w", padx=14, pady=(10, 0))
+            ctk.CTkLabel(f, text=desc, font=F(12), text_color=MUTED, wraplength=430, justify="left",
+                         anchor="w").pack(anchor="w", padx=40, pady=(0, 10))
+
+    def go(self):
+        mode, remember = self.mode.get(), bool(self.remember.get())
+        self.destroy()
+        self.on_ok(mode, remember)
+
+
+# ---------------------------------------------------------------- sharing details (full checklist)
+class SharingDetailsDialog(Dialog):
+    ICON = {"ok": ("✔", OK), "warn": ("⚠", WARN), "fail": ("✖", BAD), "info": ("ℹ", "#7db4ff"),
+            "skip": ("–", MUTED), "run": ("↻", "#7db4ff"), "wait": ("·", MUTED)}
+
+    def __init__(self, app, page, cfg):
+        super().__init__(app, "Sharing details", 720, 700)
+        self.page, self.cfg, self._sig = page, cfg, None
+        self.label(f"Sharing details  ·  {cfg.name}", font=F(18, True)).pack(anchor="w", padx=24, pady=(18, 0))
+        self.sub = self.label("", text_color=MUTED, wraplength=660, justify="left")
+        self.sub.pack(anchor="w", padx=24, pady=(0, 6))
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=24, pady=14)
+        self.btn_report = button(foot, "⧉ Copy full report", lambda: self._copy(False), "ghost", 150)
+        self.btn_report.pack(side="left")
+        self.btn_err = button(foot, "⧉ Copy errors", lambda: self._copy(True), "ghost", 120)
+        self.btn_err.pack(side="left", padx=6)
+        button(foot, "Close", self.destroy, "primary", 80).pack(side="right")
+        self.recheck_btn = button(foot, "↻ Re-check", self._recheck, "ghost", 100)
+        self.recheck_btn.pack(side="right", padx=6)
+        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE)
+        self.body.pack(fill="both", expand=True, padx=12)
+        self._tick()
+
+    # -- actions
+    def _report(self):
+        return self.cfg.report
+
+    def _copy(self, errors_only):
+        r = self._report()
+        if not r:
+            return
+        text = (r.error_text() or "No errors. Everything that was checked is fine.") if errors_only else r.all_text()
+        copy_text(self, text)
+        b = self.btn_err if errors_only else self.btn_report
+        b.configure(text="✓ Copied")
+        self._later(1500, lambda: b.configure(text="⧉ Copy errors" if errors_only else "⧉ Copy full report"))
+
+    def _recheck(self):
+        self.page.recheck(self.cfg)
+
+    def _copy_step(self, step):
+        copy_text(self, self._report().step_text(step))
+
+    # -- live redraw (only when something changed)
+    def _tick(self):
+        r = self._report()
+        sig = None if r is None else (r.running, r.tunnel_url, r.public_ip,
+                                      tuple((s.state, s.detail, s.error) for s in r.ordered()))
+        if sig != self._sig:
+            self._sig = sig
+            self._draw(r)
+        self._later(600, self._tick)
+
+    def _draw(self, r):
+        from ..core import netsetup
+        for w in self.body.winfo_children():
+            w.destroy()
+        if r is None:
+            self.sub.configure(text="This share isn't running.")
+            return
+        key, title, sub = netsetup.headline(r)
+        self.sub.configure(text=f"{title}. {sub}")
+        self.recheck_btn.configure(state="disabled" if r.running else "normal")
+        for s in r.ordered():
+            icon, col = self.ICON.get(s.state, ("·", MUTED))
+            card = ctk.CTkFrame(self.body, fg_color=CARD2, corner_radius=10)
+            card.pack(fill="x", padx=6, pady=4)
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=12, pady=(10, 0))
+            ctk.CTkLabel(top, text=icon, font=F(16, True), text_color=col, width=26).pack(side="left")
+            ctk.CTkLabel(top, text=s.title, font=F(14, True)).pack(side="left", padx=4)
+            if s.state in ("fail", "warn") or s.error:
+                button(top, "⧉ Copy", lambda s=s: self._copy_step(s), "flat", 70).pack(side="right")
+            ctk.CTkLabel(card, text=s.detail, font=F(12), text_color=TEXT, wraplength=540, justify="left",
+                         anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
+            if s.error:
+                ctk.CTkLabel(card, text=s.error, font=ctk.CTkFont(family="Consolas", size=11), text_color=MUTED,
+                             wraplength=540, justify="left", anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
+            if s.fix and s.state in ("fail", "warn", "info"):
+                ctk.CTkLabel(card, text="→ " + s.fix, font=F(12), text_color="#7db4ff", wraplength=540,
+                             justify="left", anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
+            ctk.CTkFrame(card, height=8, fg_color="transparent").pack()
+        extras = ctk.CTkFrame(self.body, fg_color="transparent")
+        extras.pack(fill="x", padx=6, pady=(6, 0))
+        if r.tailscale_ip:
+            ctk.CTkLabel(extras, text=f"Tailscale is active on this PC ({r.tailscale_ip}).", font=F(12),
+                         text_color=MUTED).pack(anchor="w", padx=6)
+        elif not netsetup.tailscale_installed():
+            ctk.CTkLabel(extras, text="Tailscale (optional, encrypted, works across networks) isn't installed.",
+                         font=F(12), text_color=MUTED).pack(anchor="w", padx=6)
+            button(extras, "Install Tailscale", self._install_ts, "ghost", 150).pack(anchor="w", padx=6, pady=4)
+        if self.page.app.settings.get("share_ask") is False:
+            button(extras, "Ask me how to share next time", self._ask_again, "flat", 240).pack(anchor="w", padx=6)
+
+    def _install_ts(self):
+        from ..core import netsetup
+        try:
+            netsetup.install_tailscale()
+        except Exception as e:
+            show_error(self.app, str(e), owner=self)
+
+    def _ask_again(self):
+        self.page.app.settings["share_ask"] = True
+        save_json("settings.json", self.page.app.settings)
+        self._sig = None
 
 
 class NetworkGuideDialog(Dialog):
@@ -850,8 +1202,11 @@ class NetworkGuideDialog(Dialog):
          "Install Tailscale on both devices and sign in to the same account. Use the Tailscale button when adding a "
          "sender to pick from your devices. Traffic is encrypted and works across different networks."),
         ("Over the internet",
-         "Use Tailscale if you can. Otherwise forward the port on your router and share your Public IP. "
-         "Handova traffic itself is not encrypted."),
+         "Handova sets this up for you when you start a share. It adds the firewall rule, asks your router to open the port "
+         "(UPnP), and checks from the outside whether it really works. Many ISPs (especially mobile data and some fiber plans) "
+         "share one public IP between customers (CGNAT); then no router setting can help, so Handova can create a free "
+         "public https link instead. That link works from any network and in any browser. Direct connections "
+         "are not encrypted; use Tailscale or the https link when that matters."),
         ("Can't connect?",
          "The sender's Windows Firewall is the usual cause: Settings ▸ Windows Firewall ▸ Allow. Then check the PIN "
          "and that both devices are on the same network."),

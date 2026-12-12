@@ -1,11 +1,13 @@
 """
-Handova build script  ->  dist-handova/Handova.zip (portable app folder)
+Handova build script  ->  dist/Handova.zip (portable) and dist/Handova-Setup.exe (installer)
 
   python build.py                 open clickable options (ZIP only by default)
-  python build.py --bundle        bundle rclone with Windows outputs (not the APK)
-  python build.py --no-bundle     omit rclone from Windows outputs (not the APK)
-  python build.py --rclone PATH   use this rclone.exe in Windows outputs
-  python build.py --package-only ZIP an existing dist-handova/Handova folder
+  python build.py --bundle        bundle dufs with Windows outputs (not the APK)
+  python build.py --no-bundle     omit dufs from Windows outputs (not the APK)
+  python build.py --dufs PATH   use this dufs.exe in Windows outputs
+  python build.py --package-only ZIP an existing dist/Handova folder
+  python build.py --installer     Windows installer (Inno Setup): Program Files + uninstaller
+  python build.py --layout internal   keep PyInstaller's _internal folder (default is flat)
   python build.py --apk           build the Android APK only
   python build.py --zip --apk      build the Windows ZIP and Android APK
   python build.py --dry-run       only print what would be done
@@ -23,9 +25,33 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIN = os.name == "nt"
-EXE = "rclone.exe" if WIN else "rclone"
-APP_DIST = os.path.join(HERE, "dist-handova")
-APP_BUILD = os.path.join(HERE, "build-handova")
+EXE = "dufs.exe" if WIN else "dufs"
+APP_DIST = os.path.join(HERE, "dist")
+APP_BUILD = os.path.join(HERE, "build")
+APP_VERSION = "1.0.0"
+INNO_SCRIPT = os.path.join(HERE, "installer", "Handova.iss")
+BUNDLE_ASSETS = "assets"        # where icons land in the built app: <app>/assets (no windows/ folder)
+
+
+def assets_dir():
+    """Source icons: <project>/assets if present, else the original windows/assets."""
+    top = os.path.join(HERE, "assets")
+    return top if os.path.isdir(top) else os.path.join(HERE, "windows", "assets")
+
+# Modules Handova never imports. If a rebuilt app ever reports a missing module, remove it from here first.
+EXCLUDED_MODULES = (
+    "numpy", "cv2",                                        # large, never used
+    "PIL._avif", "PIL._webp", "PIL._imagingcms", "PIL.ImageCms",   # Pillow codecs/colour management not used
+    "sqlite3", "unittest", "pydoc", "doctest", "lib2to3", "distutils", "setuptools",
+    "pkg_resources", "idlelib", "turtle", "turtledemo", "tkinter.test", "ensurepip",
+)
+
+# Data PyInstaller copies for Tcl/Tk that Handova does not need (hundreds of tiny files).
+# Paths are relative to the folder that holds the app's supporting files; missing ones are ignored.
+PRUNE_PATHS = (
+    "_tcl_data/tzdata", "_tcl_data/msgs", "_tk_data/msgs",   # PyInstaller 6 names
+    "tcl/tzdata", "tcl/msgs", "tk/msgs",                      # older names
+)
 
 
 def make_portable_zip(app_dir):
@@ -40,6 +66,13 @@ def make_portable_zip(app_dir):
     return target
 
 
+def remove_legacy_qrscan(app_dir):
+    """Keep an old downloaded camera scanner out of newly packaged builds."""
+    old_scanner = os.path.join(app_dir, "bin", "qrscan.exe")
+    if os.path.isfile(old_scanner):
+        os.remove(old_scanner)
+
+
 def choose_build_options(default_bundle=False):
     """Show clickable build choices. Portable ZIP is selected by default."""
     root = tk.Tk()
@@ -49,7 +82,7 @@ def choose_build_options(default_bundle=False):
     include_zip = tk.BooleanVar(value=True)
     include_installer = tk.BooleanVar(value=False)
     include_apk = tk.BooleanVar(value=False)
-    bundle_rclone = tk.BooleanVar(value=default_bundle)
+    bundle_dufs = tk.BooleanVar(value=default_bundle)
     result = {"cancelled": True}
 
     frame = ttk.Frame(root, padding=18)
@@ -60,15 +93,15 @@ def choose_build_options(default_bundle=False):
     ttk.Checkbutton(frame, text="Windows installer (.exe)", variable=include_installer).pack(anchor="w", pady=3)
     ttk.Checkbutton(frame, text="Android app (.apk)", variable=include_apk).pack(anchor="w", pady=3)
     ttk.Separator(frame).pack(fill="x", pady=10)
-    bundle_check = ttk.Checkbutton(frame, text="Bundle rclone with Windows ZIP/installer",
-                                   variable=bundle_rclone)
+    bundle_check = ttk.Checkbutton(frame, text="Bundle dufs with Windows ZIP/installer",
+                                   variable=bundle_dufs)
     bundle_check.pack(anchor="w", pady=3)
 
     def update_bundle_state(*_):
         has_windows_output = include_zip.get() or include_installer.get()
         bundle_check.configure(state="normal" if has_windows_output else "disabled")
         if not has_windows_output:
-            bundle_rclone.set(False)
+            bundle_dufs.set(False)
 
     include_zip.trace_add("write", update_bundle_state)
     include_installer.trace_add("write", update_bundle_state)
@@ -83,7 +116,7 @@ def choose_build_options(default_bundle=False):
             return
         result.update(cancelled=False, include_zip=include_zip.get(),
                       include_installer=include_installer.get(), include_apk=include_apk.get(),
-                      bundle=bundle_rclone.get())
+                      bundle=bundle_dufs.get())
         root.destroy()
 
     ttk.Button(buttons, text="Cancel", command=root.destroy).pack(side="right")
@@ -93,81 +126,88 @@ def choose_build_options(default_bundle=False):
     return None if result["cancelled"] else result
 
 
-def make_windows_installer(app_dir):
-    """Wrap the portable ZIP in a per-user installer when Windows IExpress is available."""
-    if not WIN:
-        return None
-    compiler = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "System32", "iexpress.exe")
-    if not os.path.isfile(compiler):
-        print("IExpress not found; ZIP package is still available.")
-        return None
+def find_iscc():
+    """Locate the Inno Setup command-line compiler."""
+    cands = [shutil.which("ISCC")]
+    for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            cands += [os.path.join(base, "Inno Setup 6", "ISCC.exe"),
+                      os.path.join(base, "Programs", "Inno Setup 6", "ISCC.exe")]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return None
 
-    dist = os.path.dirname(app_dir)
-    stage = tempfile.mkdtemp(prefix="HandovaSetup-", dir=dist)
+
+def ensure_iscc():
+    iscc = find_iscc()
+    if iscc:
+        return iscc
+    print("Inno Setup was not found. Installing it with winget...")
     try:
-        shutil.copy2(os.path.join(dist, "Handova.zip"), os.path.join(stage, "Handova.zip"))
-        script = r'''$ErrorActionPreference = "Stop"
-if (Get-Process -Name Handova -ErrorAction SilentlyContinue) { throw "Close Handova before installing." }
-$work = Join-Path $env:TEMP ("Handova-install-" + [guid]::NewGuid().ToString("N"))
-$install = Join-Path $env:LOCALAPPDATA "Programs\Handova"
-try {
-    Expand-Archive -LiteralPath (Join-Path $PSScriptRoot "Handova.zip") -DestinationPath $work -Force
-    if (Test-Path -LiteralPath $install) { Remove-Item -LiteralPath $install -Recurse -Force }
-    New-Item -ItemType Directory -Path $install -Force | Out-Null
-    Copy-Item -Path (Join-Path $work "Handova\*") -Destination $install -Recurse -Force
-    $programs = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-    New-Item -ItemType Directory -Path $programs -Force | Out-Null
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $programs "Handova.lnk"))
-    $shortcut.TargetPath = Join-Path $install "Handova.exe"
-    $shortcut.WorkingDirectory = $install
-    $shortcut.Save()
-    Write-Host "Handova installed to $install"
-} finally {
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
-}
-'''
-        with open(os.path.join(stage, "install.ps1"), "w", encoding="utf-8") as f:
-            f.write(script)
-        target = os.path.join(dist, "Handova-Setup.exe")
-        sed = os.path.join(stage, "Handova.sed")
-        sed_text = f'''[Version]
-Class=IEXPRESS
-SEDVersion=3
-[Options]
-PackagePurpose=InstallApp
-ShowInstallProgramWindow=1
-HideExtractAnimation=1
-UseLongFileName=1
-InsideCompressed=0
-RebootMode=N
-TargetName="{target}"
-FriendlyName=Handova Setup
-AppLaunched=powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1
-PostInstallCmdLine=<None>
-SourceFiles=SourceFiles
-[SourceFiles]
-SourceFiles0="{stage}"
-[SourceFiles0]
-%FILE0%=
-%FILE1%=
-[Strings]
-FILE0="Handova.zip"
-FILE1="install.ps1"
-'''
-        with open(sed, "w", encoding="utf-8") as f:
-            f.write(sed_text)
-        subprocess.check_call([compiler, "/N", "/Q", sed])
-        return target
+        subprocess.call(["winget", "install", "-e", "--id", "JRSoftware.InnoSetup",
+                         "--accept-source-agreements", "--accept-package-agreements"])
+    except OSError:
+        pass
+    return find_iscc()
+
+
+def make_windows_installer(app_dir, version=APP_VERSION):
+    """Compile installer/Handova.iss into dist/Handova-Setup.exe (Program Files + uninstaller)."""
+    if not WIN:
+        print("The Windows installer can only be built on Windows.")
+        return None
+    iscc = ensure_iscc()
+    if not iscc:
+        sys.exit("Inno Setup (ISCC.exe) was not found. Install it with: winget install JRSoftware.InnoSetup")
+    dist = os.path.dirname(app_dir)
+    os.makedirs(APP_BUILD, exist_ok=True)
+    icon_dir, ico = prepare_windows_icon()
+    try:
+        subprocess.check_call([iscc, "/Q", f"/DAppVersion={version}", f"/DSourceDir={app_dir}",
+                               f"/DOutputDir={dist}", f"/DIconFile={ico}", INNO_SCRIPT])
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(icon_dir, ignore_errors=True)
+    return os.path.join(dist, "Handova-Setup.exe")
+
+
+def prune_bundle(contents_dir):
+    """Delete unused Tcl/Tk data from the built app. Returns the bytes freed."""
+    freed = 0
+    for rel in PRUNE_PATHS:
+        path = os.path.join(contents_dir, *rel.split("/"))
+        if not os.path.isdir(path):
+            continue
+        for root, _, files in os.walk(path):
+            for name in files:
+                try:
+                    freed += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+        shutil.rmtree(path, ignore_errors=True)
+    return freed
+
+
+def print_size_report(app_dir, top=8):
+    """Print total size, file count and the largest files so size changes are easy to check."""
+    entries, total = [], 0
+    for root, _, files in os.walk(app_dir):
+        for name in files:
+            path = os.path.join(root, name)
+            size = os.path.getsize(path)
+            total += size
+            entries.append((size, os.path.relpath(path, app_dir)))
+    print(f"\nApp folder: {len(entries)} files, {total / 1048576:.2f} MiB")
+    for size, rel in sorted(entries, reverse=True)[:top]:
+        print(f"  {size / 1048576:7.2f} MiB  {rel}")
 
 
 def prepare_windows_icon():
     """Create a disposable ICO for PyInstaller without overwriting the source asset."""
     from PIL import Image
 
-    png = os.path.join(HERE, "assets", "handova.png")
+    png = os.path.join(assets_dir(), "handova.png")
     icon_dir = tempfile.mkdtemp(prefix="handova-icon-", dir=APP_BUILD)
     ico = os.path.join(icon_dir, "handova.ico")
     try:
@@ -191,13 +231,13 @@ def refresh_windows_explorer_icon(exe_path):
     ctypes.windll.shell32.SHChangeNotify(0x00002000, 0x0005, ctypes.c_wchar_p(exe_path), None)
 
 
-def find_rclone(explicit=None):
-    cands = [explicit, os.path.join(HERE, EXE)]
+def find_dufs(explicit=None):
+    cands = [explicit, os.path.join(HERE, "windows", "bin", EXE), os.path.join(HERE, "bin", EXE), os.path.join(HERE, EXE)]
     local = os.environ.get("LOCALAPPDATA", "")
     if local:
-        cands += glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "Rclone.Rclone*", "**", EXE),
+        cands += glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "sigoden.Dufs*", "**", EXE),
                            recursive=True)
-    cands.append(shutil.which("rclone"))
+    cands.append(shutil.which("dufs"))
     for c in cands:
         if c and os.path.isfile(c):
             return os.path.abspath(c)
@@ -212,7 +252,7 @@ def build_android_apk(dry_run=False):
     if not os.path.isfile(script):
         sys.exit("Android build script not found: " + script)
     cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]
-    target = os.path.join(HERE, "dist-handova", "Handova-android-release.apk")
+    target = os.path.join(HERE, "dist", "Handova-android-release.apk")
     print("\nAndroid APK build ->", target)
     if dry_run:
         print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
@@ -225,10 +265,13 @@ def main():
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--bundle", action="store_true")
     g.add_argument("--no-bundle", action="store_true")
-    ap.add_argument("--rclone", help="path to rclone executable to bundle")
+    ap.add_argument("--dufs", help="path to dufs executable to bundle")
     ap.add_argument("--skip-install", action="store_true", help="don't pip install requirements")
     ap.add_argument("--package-only", action="store_true", help="ZIP the existing onedir build without rebuilding")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--layout", choices=("flat", "internal"), default="flat",
+                    help="flat: everything in the Handova folder (default); internal: PyInstaller's _internal subfolder")
+    ap.add_argument("--version", default=APP_VERSION, help="version shown in the installer")
     ap.add_argument("--zip", dest="include_zip", action="store_true", default=None,
                     help="include the portable ZIP in the output")
     ap.add_argument("--no-zip", dest="include_zip", action="store_false",
@@ -268,15 +311,16 @@ def main():
 
     if a.package_only:
         if a.dry_run:
-            print("Would package the existing dist-handova\\Handova folder.")
+            print("Would package the existing dist\\Handova folder.")
             if a.include_apk:
                 build_android_apk(dry_run=True)
             return
         app_dir = os.path.join(APP_DIST, "Handova")
         if not os.path.isdir(app_dir):
             sys.exit("Existing app folder not found: " + app_dir)
+        remove_legacy_qrscan(app_dir)
         zip_path = make_portable_zip(app_dir)
-        installer = make_windows_installer(app_dir) if a.include_installer else None
+        installer = make_windows_installer(app_dir, a.version) if a.include_installer else None
         if a.include_apk:
             build_android_apk(dry_run=a.dry_run)
         if a.include_zip:
@@ -291,13 +335,13 @@ def main():
 
     rc = None
     if bundle and (a.include_zip or a.include_installer):
-        if a.rclone and not os.path.isfile(a.rclone):
-            sys.exit(f"--rclone file not found: {a.rclone}")
-        rc = find_rclone(a.rclone)
+        if a.dufs and not os.path.isfile(a.dufs):
+            sys.exit(f"--dufs file not found: {a.dufs}")
+        rc = find_dufs(a.dufs)
         if not rc:
-            sys.exit("rclone was not found. Install it (winget install Rclone.Rclone), pass --rclone PATH, "
-                     "or put rclone.exe next to build.py. Or build with --no-bundle.")
-        print("Bundling rclone:", rc)
+            sys.exit("dufs was not found. Install it (winget install sigoden.Dufs), pass --dufs PATH, "
+                     "or use the bundled windows/bin/dufs.exe. Or build with --no-bundle.")
+        print("Bundling dufs:", rc)
 
     # APK-only builds do not need to rebuild the Windows desktop app.
     if a.include_apk and not a.include_zip and not a.include_installer:
@@ -305,28 +349,35 @@ def main():
         return
 
     if not a.skip_install and not a.dry_run:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", os.path.join(HERE, "requirements.txt"),
-                               "pyinstaller"])
+        install = [sys.executable, "-m", "pip", "install", "-r", os.path.join(HERE, "requirements.txt")]
+        install.append("pyinstaller")
+        subprocess.check_call(install)
 
     os.makedirs(APP_DIST, exist_ok=True)
     os.makedirs(APP_BUILD, exist_ok=True)
     icon_temp_dir = None
-    windows_icon = os.path.join(HERE, "assets", "handova.ico")
+    windows_icon = os.path.join(assets_dir(), "handova.ico")
     if WIN and not a.dry_run:
         icon_temp_dir, windows_icon = prepare_windows_icon()
 
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noconsole",
-           "--collect-all", "customtkinter", "--name", "Handova",
+           "--collect-all", "customtkinter", "--collect-all", "pyzbar",
+           "--name", "Handova",
            "--distpath", APP_DIST, "--workpath", os.path.join(APP_BUILD, "work"),
            "--specpath", APP_BUILD]
     if WIN:
         cmd += ["--icon", windows_icon]
         cmd += ["--hidden-import", "pystray._win32"]
-        cmd += ["--add-data", f"{windows_icon}{os.pathsep}assets"]
-    cmd += ["--add-data", f"{os.path.join(HERE, 'assets', 'handova.png')}{os.pathsep}assets"]
-    if rc:
-        cmd += ["--add-binary", f"{rc}{os.pathsep}."]
+        cmd += ["--add-data", f"{windows_icon}{os.pathsep}{BUNDLE_ASSETS}"]
+    cmd += ["--add-data", f"{os.path.join(assets_dir(), 'handova.png')}{os.pathsep}{BUNDLE_ASSETS}"]
+    if WIN:
+        cmd += ["--hidden-import", "comtypes.persist"]
+    if a.layout == "flat":
+        cmd += ["--contents-directory", "."]              # no _internal folder: everything beside Handova.exe
+    for unused in EXCLUDED_MODULES:
+        cmd += ["--exclude-module", unused]
     cmd.append(os.path.join(HERE, "app.py"))
+    app_dir = os.path.join(APP_DIST, "Handova")
     print("\n" + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
     if a.dry_run:
         if a.include_apk:
@@ -334,21 +385,29 @@ def main():
         return
     try:
         subprocess.check_call(cmd, cwd=HERE)
+        remove_legacy_qrscan(app_dir)
+        if rc:                                            # beside the exe, not inside _internal
+            os.makedirs(os.path.join(app_dir, "bin"), exist_ok=True)
+            shutil.copy2(rc, os.path.join(app_dir, "bin", EXE))
     finally:
         if icon_temp_dir is not None:
             shutil.rmtree(icon_temp_dir, ignore_errors=True)
-    app_dir = os.path.join(APP_DIST, "Handova")
+    contents_dir = app_dir if a.layout == "flat" else os.path.join(app_dir, "_internal")
+    freed = prune_bundle(contents_dir)
+    if freed:
+        print(f"Removed unused Tcl/Tk data: {freed / 1048576:.2f} MiB")
+    print_size_report(app_dir)
     refresh_windows_explorer_icon(os.path.join(app_dir, "Handova.exe"))
     stale_onefile = os.path.join(APP_DIST, "Handova.exe")
     if WIN and os.path.isfile(stale_onefile):
         try:
             os.remove(stale_onefile)
         except OSError:
-            print("Close the old dist-handova\\Handova.exe to remove that obsolete one-file build.")
+            print("Close the old dist\\Handova.exe to remove that obsolete one-file build.")
     print("\nDone ->", os.path.join(app_dir, "Handova" + (".exe" if WIN else "")))
-    print("rclone:", "included in the app folder" if rc else "NOT bundled (installed separately or set in Settings)")
+    print("dufs:", "included in the app folder" if rc else "NOT bundled (installed separately or set in Settings)")
     zip_path = make_portable_zip(app_dir)
-    installer = make_windows_installer(app_dir) if a.include_installer else None
+    installer = make_windows_installer(app_dir, a.version) if a.include_installer else None
     if a.include_zip:
         print("ZIP package ->", zip_path)
     else:

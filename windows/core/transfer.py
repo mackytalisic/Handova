@@ -1,22 +1,24 @@
 """
 Handova core (no GUI, standard library only).
 
-* Share        : rclone `serve webdav` (localhost) + a tracking reverse proxy in front of it
+* Share        : read-only `dufs` servers (localhost) + a tracking reverse proxy in front of them;
+                 the proxy answers folder listings itself (see sharetree.py)
                  (one Share = one port + one PIN + its own files; run as many as you like)
 * ShareWatcher : notices files added / moved / deleted / changed inside a share and tells receivers
                  instantly (long-poll endpoint /__fb__/changes) so their file list refreshes itself
 * ShareProxy   : PIN check, brute-force lock, per-client stats (who / what / speed / progress),
                  block list, and a simple HTML file browser for phones (Android / iOS browsers)
-* helpers      : rclone discovery, Tailscale, firewall rules, QR payloads, settings
+* helpers      : dufs discovery, Tailscale, firewall rules, QR payloads, settings
 
 Can run on its own (Termux / Linux / macOS / Windows):
-    python fb_core.py serve /path/one /path/two --port 8765 --pin 123456
+    python -m windows.core.transfer serve /path/one /path/two --port 8765 --pin 123456
 """
 import base64
 import glob
 import hmac
 import html
 import http.client
+import ipaddress
 import itertools
 import json
 import os
@@ -29,14 +31,17 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
+import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 APP_NAME = "Handova"
-CONFIG_DIR_NAME = "FileBridge"  # Preserve the existing per-user settings directory.
+from ..utils.config import CONFIG_DIR_NAME, config_dir, load_json, save_json
+from .sharetree import ShareTree
 DEFAULT_PORT = 8765
 PORT_SPAN = 16                                   # "Nearby" looks for senders on DEFAULT_PORT .. +15
 SCAN_PORTS = range(DEFAULT_PORT, DEFAULT_PORT + PORT_SPAN)
@@ -46,50 +51,57 @@ IS_WIN = os.name == "nt"
 
 
 # ------------------------------------------------------------------ misc helpers
-def find_rclone(custom=None):
+def find_dufs(custom=None):
     """Order: user-chosen path > bundled/next to app > PATH > WinGet folders."""
-    exe = "rclone.exe" if IS_WIN else "rclone"
+    exe = "dufs.exe" if IS_WIN else "dufs"
     if custom and os.path.isfile(custom):
         return custom
     here = os.path.dirname(os.path.abspath(sys.argv[0]))
-    for base in (getattr(sys, "_MEIPASS", None), here):
-        if base and os.path.isfile(os.path.join(base, exe)):
-            return os.path.join(base, exe)
-    p = shutil.which("rclone")
+    executable_dir = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else None
+    source_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for base in (executable_dir, getattr(sys, "_MEIPASS", None), here, source_root):
+        if not base:
+            continue
+        for relative in (os.path.join("bin", exe), os.path.join("windows", "bin", exe), exe):
+            candidate = os.path.join(base, relative)
+            if os.path.isfile(candidate):
+                return candidate
+    p = shutil.which("dufs")
     if p:
         return p
     local = os.environ.get("LOCALAPPDATA", "")
     if local:
-        cands = [os.path.join(local, "Microsoft", "WinGet", "Links", "rclone.exe")]
+        cands = [os.path.join(local, "Handova", "bin", exe), os.path.join(local, "Microsoft", "WinGet", "Links", exe)]
         cands += glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages",
-                                        "Rclone.Rclone*", "**", "rclone.exe"), recursive=True)
+                                        "sigoden.Dufs*", "**", exe), recursive=True)
         for c in cands:
             if os.path.isfile(c):
                 return c
     return None
 
 
-def rclone_version(path, timeout=10):
+def dufs_version(path, timeout=10):
     try:
-        r = subprocess.run([path, "version"], capture_output=True, text=True, timeout=timeout, creationflags=NOWIN)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.splitlines()[0].strip()
+        r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=timeout, creationflags=NOWIN)
+        out = r.stdout.strip()
+        if r.returncode == 0 and out.lower().startswith("dufs"):
+            return out.splitlines()[0].strip()
     except Exception:
         pass
     return None
 
 
-def rclone_source(path, custom=None):
+def dufs_source(path, custom=None):
     if not path:
         return "not found"
     norm = lambda p: os.path.normcase(os.path.abspath(p))
     if custom and norm(path) == norm(custom):
         return "custom location (Settings)"
-    mp = getattr(sys, "_MEIPASS", None)
-    if mp and norm(path).startswith(norm(mp)):
-        return "bundled inside this app"
-    if norm(os.path.dirname(path)) == norm(os.path.dirname(sys.argv[0])):
-        return "next to the app"
+    app = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else \
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for base in (app, getattr(sys, "_MEIPASS", None)):
+        if base and norm(path).startswith(norm(base) + os.sep):
+            return "bundled inside this app"
     return "installed on this PC"
 
 
@@ -130,24 +142,6 @@ def port_open(host, port, timeout=1.0):
         return False
 
 
-def config_dir():
-    d = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), CONFIG_DIR_NAME)
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def load_json(name, default):
-    try:
-        with open(os.path.join(config_dir(), name), encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
-
-
-def save_json(name, data):
-    with open(os.path.join(config_dir(), name), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-
 
 def dir_size(path):
     total = 0
@@ -158,12 +152,6 @@ def dir_size(path):
             except OSError:
                 pass
     return total
-
-
-def glob_escape(s):
-    for ch in "\\*?[]{}":
-        s = s.replace(ch, "\\" + ch)
-    return s
 
 
 # ------------------------------------------------------------------ network / tailscale
@@ -384,6 +372,142 @@ def public_ip():
         return None
 
 
+class UPnPPortMapping:
+    """Best-effort UPnP IGD TCP mapping for one live Handova share."""
+    SSDP = ("239.255.255.250", 1900)
+    LEASE_SECONDS = 3600
+
+    def __init__(self, port, description="Handova share"):
+        self.port = int(port)
+        self.description = description[:64]
+        self.location = None
+        self.control_url = None
+        self.service_type = None
+        self.local_ip = None
+        self._stop = threading.Event()
+        self._renew_thread = None
+        self._owns_mapping = False
+
+    @staticmethod
+    def _local_ip():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("192.0.2.1", 9))
+            return sock.getsockname()[0]
+        finally:
+            sock.close()
+
+    def _discover(self, timeout=3.0):
+        request = ("M-SEARCH * HTTP/1.1\r\n"
+                   "HOST: 239.255.255.250:1900\r\n"
+                   'MAN: "ssdp:discover"\r\nMX: 2\r\n'
+                   "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.35)
+        try:
+            sock.sendto(request.encode("ascii"), self.SSDP)
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                try:
+                    data, _ = sock.recvfrom(8192)
+                except socket.timeout:
+                    continue
+                headers = {}
+                for line in data.decode("iso-8859-1", "replace").split("\r\n")[1:]:
+                    key, sep, value = line.partition(":")
+                    if sep:
+                        headers[key.strip().lower()] = value.strip()
+                loc = headers.get("location")
+                if loc:
+                    return loc
+        finally:
+            sock.close()
+        raise RuntimeError("No UPnP router responded. UPnP may be disabled or unsupported.")
+
+    def _service(self):
+        self.location = self._discover()
+        with urllib.request.urlopen(self.location, timeout=3) as response:
+            root = ET.fromstring(response.read(1_000_000))
+        base = root.findtext("{*}URLBase") or self.location
+        for service in root.findall(".//{*}service"):
+            kind = service.findtext("{*}serviceType") or ""
+            if kind.startswith("urn:schemas-upnp-org:service:WANIPConnection:") or \
+                    kind.startswith("urn:schemas-upnp-org:service:WANPPPConnection:"):
+                control = service.findtext("{*}controlURL")
+                if control:
+                    self.service_type = kind
+                    self.control_url = urllib.parse.urljoin(base, control)
+                    self.local_ip = self._local_ip()
+                    return
+        raise RuntimeError("Router responded but has no supported WAN connection service.")
+
+    def _soap(self, action, fields=()):
+        if not self.control_url:
+            self._service()
+        body = "".join(f"<New{key}>{html.escape(str(value))}</New{key}>" for key, value in fields)
+        envelope = (('<?xml version="1.0"?>'
+                     '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                     's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+                     f'<s:Body><u:{action} xmlns:u="{self.service_type}">{body}</u:{action}>'
+                     '</s:Body></s:Envelope>')).encode("utf-8")
+        req = urllib.request.Request(self.control_url, data=envelope, headers={
+            "Content-Type": 'text/xml; charset="utf-8"',
+            "SOAPAction": f'"{self.service_type}#{action}"'
+        })
+        with urllib.request.urlopen(req, timeout=3) as response:
+            response.read(65536)
+
+    def _mapping_fields(self):
+        return (("RemoteHost", ""), ("ExternalPort", self.port), ("Protocol", "TCP"),
+                ("InternalPort", self.port), ("InternalClient", self.local_ip), ("Enabled", 1),
+                ("PortMappingDescription", self.description), ("LeaseDuration", self.LEASE_SECONDS))
+
+    def _ensure_port_free(self):
+        fields = (("RemoteHost", ""), ("ExternalPort", self.port), ("Protocol", "TCP"))
+        try:
+            self._soap("GetSpecificPortMappingEntry", fields)
+        except urllib.error.HTTPError as e:
+            try:
+                fault = ET.fromstring(e.read()).findtext(".//{*}errorCode")
+            except ET.ParseError:
+                fault = None
+            if fault == "714":                       # UPnP: no such port mapping entry
+                return
+            raise RuntimeError(f"Router could not check whether port {self.port} is already mapped.") from e
+        raise RuntimeError(f"Router port {self.port} is already mapped. Choose another Handova share port.")
+
+    def open(self):
+        self._service()
+        self._ensure_port_free()
+        self._soap("AddPortMapping", self._mapping_fields())
+        self._owns_mapping = True
+        self._renew_thread = threading.Thread(target=self._renew, daemon=True)
+        self._renew_thread.start()
+        return self.local_ip
+
+    def _renew(self):
+        while not self._stop.wait(self.LEASE_SECONDS // 3):
+            try:
+                self._soap("AddPortMapping", self._mapping_fields())
+            except Exception:
+                # Leave the UI state alone; a remote client check remains the
+                # only end-to-end reachability confirmation.
+                pass
+
+    def close(self):
+        self._stop.set()
+        if self.control_url and self._owns_mapping:
+            try:
+                fields = (("RemoteHost", ""), ("ExternalPort", self.port), ("Protocol", "TCP"))
+                self._soap("DeletePortMapping", fields)
+                self._owns_mapping = False
+                return True
+            except Exception:
+                return False
+        return True
+
+
 # ------------------------------------------------------------------ firewall (Windows)
 def fw_rule_name(port):
     return f"FileBridge-{port}"
@@ -460,10 +584,38 @@ def make_payload(host, port, pin, name=""):
     return f"filebridge://{host}:{port}?{q}"
 
 
+def source_url(s):
+    """Base URL of a saved sender (http by default; https for a public link)."""
+    return f"{s.get('scheme') or 'http'}://{s['host']}:{s['port']}"
+
+
+def source_addr(s):
+    """How a sender is typed / shown: host:port, or the https link for a public link."""
+    if s.get("scheme") == "https":
+        return f"https://{s['host']}" + ("" if int(s["port"]) == 443 else f":{s['port']}")
+    return f"{s['host']}:{s['port']}"
+
+
+def http_conn(s, timeout):
+    cls = http.client.HTTPSConnection if s.get("scheme") == "https" else http.client.HTTPConnection
+    return cls(s["host"], int(s["port"]), timeout=timeout)
+
+
 def parse_payload(text):
-    """Accepts filebridge://host:port?pin=..&name=..  or  'host[:port] pin'. Returns dict or None."""
+    """Accepts filebridge://host:port?pin=..&name=..  |  'host[:port] pin'  |  an http(s):// link (+ pin as
+    ?pin=.. or a second word). Returns dict or None."""
     t = (text or "").strip()
     try:
+        words = t.split()
+        if words and words[0].lower().startswith(("http://", "https://")):
+            u = urlparse(words[0])
+            if not u.hostname:
+                return None
+            q = parse_qs(u.query)
+            scheme = u.scheme.lower()
+            pin = q.get("pin", [""])[0] or (words[1] if len(words) == 2 else "")
+            return {"host": u.hostname, "port": u.port or (443 if scheme == "https" else 80), "pin": pin,
+                    "name": q.get("name", [u.hostname])[0], "scheme": scheme}
         if t.lower().startswith("filebridge://"):
             u = urlparse(t)
             q = parse_qs(u.query)
@@ -520,8 +672,11 @@ def render_listing(path, rows):
 
 
 class ShareProxy:
-    def __init__(self, port, inner, user, pin, on_event=None, on_transfer=None, watcher=None, label=""):
+    def __init__(self, port, inner, user, pin, on_event=None, on_transfer=None, watcher=None, label="",
+                 tree=None, backends=None, inner_auth=None):
+        # tree/backends: Share mode (virtual folders, one dufs per real folder). Otherwise forward to `inner`.
         self.port, self.inner = port, inner
+        self.tree, self.backends, self.inner_auth = tree, backends or {}, inner_auth
         self.watcher, self.label = watcher, label
         self.expected = "Basic " + base64.b64encode(f"{user}:{pin}".encode()).decode()
         self.on_event = on_event
@@ -534,6 +689,7 @@ class ShareProxy:
         self._last_total, self._last_tick = 0, time.time()
         self._rid = itertools.count(1)
         self.httpd = None
+        self.visitor_header = "CF-Connecting-IP"   # set by the public-link provider in use
 
     # ---- bookkeeping
     def _event(self, kind, ip):
@@ -645,8 +801,27 @@ class ShareProxy:
                     self.send_header("X-FileBridge-Share", ascii_label(proxy.label))
                 self.end_headers()
 
-            def handle_any(self):
+            def visitor_ip(self):
+                """Who is really asking. A public link (cloudflared) connects from this PC itself, so every visitor
+                would look like 127.0.0.1 and share one PIN lockout. The link's edge puts the visitor's address in
+                one header (CF-Connecting-IP for Cloudflare, X-Forwarded-For for SSH); only that header is
+                believed, and only when the connection comes from this PC, so nobody on the network can fake it.
+                For X-Forwarded-For the rightmost entry is used: it is the one the edge added."""
                 ip = self.client_address[0]
+                if ip in ("127.0.0.1", "::1"):
+                    name = proxy.visitor_header
+                    fwd = (self.headers.get(name) or "").strip()
+                    if name.lower() == "x-forwarded-for":
+                        fwd = fwd.rsplit(",", 1)[-1].strip()
+                    if fwd:
+                        try:
+                            return str(ipaddress.ip_address(fwd))
+                        except ValueError:
+                            pass
+                return ip
+
+            def handle_any(self):
+                ip = self.visitor_ip()
                 if ip in proxy.blocked:
                     return self._deny(403)
                 if proxy.is_locked(ip):
@@ -658,6 +833,8 @@ class ShareProxy:
                     proxy.auth_failed(ip)
                     return self._deny(401)
                 proxy.touch(ip)
+                if proxy.tree and not (self.command == "GET" and self.path.startswith("/__fb__/")):
+                    return self.virtual(ip)
                 if self.command == "GET" and self.path.startswith("/__fb__/"):
                     return self.fb_api()
                 if self.command == "GET" and self.path.split("?")[0].endswith("/") \
@@ -666,6 +843,47 @@ class ShareProxy:
                 self.forward(ip)
 
             do_GET = do_HEAD = do_PROPFIND = do_OPTIONS = handle_any
+
+            def _send(self, code, ctype, body, extra=()):
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    for k, v in extra:
+                        self.send_header(k, v)
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def virtual(self, ip):
+                """Share mode: list folders here, let dufs send the bytes of an allowed file."""
+                path = self.path.split("?")[0]            # drop queries: dufs ?zip / ?q must stay unreachable
+                if self.command == "OPTIONS":
+                    return self._send(200, "text/plain", b"", (("DAV", "1"), ("Allow", "GET, HEAD, OPTIONS, PROPFIND")))
+                if self.command == "PROPFIND":
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n:
+                        self.rfile.read(min(n, 65536))
+                    body = proxy.tree.propfind(path, self.headers.get("Depth", "1"))
+                    if body is None:
+                        return self._deny(404)
+                    return self._send(207, "application/xml; charset=utf-8", body)
+                node = proxy.tree.resolve(path)
+                if not node:
+                    return self._deny(404)
+                if node["dir"]:
+                    kids = proxy.tree.children(path)
+                    if kids is None:
+                        return self._deny(404)
+                    base = unquote(path).rstrip("/") + "/"
+                    page = render_listing(path, [(base + n, d, s) for n, d, s, _ in kids])
+                    return self._send(200, "text/html; charset=utf-8", page)
+                inner = proxy.backends.get(node["root"])
+                if not inner:
+                    return self._deny(502)
+                self.forward(ip, inner, "/" + quote("/".join(node["rel"]), safe="/"))
 
             def fb_api(self):
                 """/__fb__/changes?since=N&wait=25  ->  long-poll: answers when the share's content changed."""
@@ -690,10 +908,14 @@ class ShareProxy:
                 except OSError:
                     pass
 
-            def _upstream(self, method, path, headers, body=None):
-                conn = http.client.HTTPConnection("127.0.0.1", proxy.inner, timeout=120)
+            def _upstream(self, method, path, headers, body=None, inner=None):
+                inner = inner or proxy.inner
+                conn = http.client.HTTPConnection("127.0.0.1", inner, timeout=120)
                 headers = dict(headers)
-                headers["Host"] = f"127.0.0.1:{proxy.inner}"
+                headers["Host"] = f"127.0.0.1:{inner}"
+                if proxy.inner_auth:                      # dufs has its own secret, not the PIN
+                    headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+                    headers["Authorization"] = proxy.inner_auth
                 conn.request(method, path, body=body, headers=headers)
                 return conn, conn.getresponse()
 
@@ -725,12 +947,12 @@ class ShareProxy:
                 self.end_headers()
                 self.wfile.write(page)
 
-            def forward(self, ip):
+            def forward(self, ip, inner=None, upstream_path=None):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n) if n else None
                 hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "host"}
                 try:
-                    conn, r = self._upstream(self.command, self.path, hdrs, body)
+                    conn, r = self._upstream(self.command, upstream_path or self.path, hdrs, body, inner)
                 except Exception:
                     return self._deny(502)
                 self.send_response(r.status, r.reason)
@@ -872,100 +1094,70 @@ class ShareWatcher:
             self.cond.notify_all()
 
 
-# ------------------------------------------------------------------ share = rclone + proxy
+# ------------------------------------------------------------------ share = dufs + proxy
 class Share:
     """One port + one PIN + its own list of files/folders.  Start several Shares for several ports."""
 
-    def __init__(self, items, port, pin, on_event=None, rclone=None, on_transfer=None, name="", on_change=None):
+    def __init__(self, items, port, pin, on_event=None, dufs=None, on_transfer=None, name="", on_change=None):
         self.items, self.port, self.pin = list(items), port, pin
         self.name = name
         self.on_event = on_event
         self.on_transfer = on_transfer
         self.on_change = on_change
-        self.rclone = rclone or find_rclone()
-        self.proc = None
+        self.dufs = dufs or find_dufs()
+        self.procs = []
         self.proxy = None
         self.watcher = None
         self.tmp = None
         self.log = deque(maxlen=30)
 
-    def _build(self):
-        upstream, rules, names, parents = [], [], set(), {}
-
-        def uniq(base):
-            base = (base or "root").replace("/", "_").replace("\\", "_").replace(":", "")
-            n, i = base, 2
-            while n in names:
-                n, i = f"{base} ({i})", i + 1
-            names.add(n)
-            return n
-
-        for p in self.items:
-            if not os.path.exists(p):
-                continue                                   # moved / deleted since it was added
-            if os.path.isdir(p):
-                n = uniq(os.path.basename(p.rstrip("/\\")) or os.path.splitdrive(p)[0])
-                upstream.append((n, p))
-                rules.append(f"+ /{glob_escape(n)}/**")
-            else:
-                par = os.path.dirname(p)
-                if par not in parents:
-                    parents[par] = uniq(os.path.basename(par.rstrip("/\\")) or os.path.splitdrive(par)[0])
-                    upstream.append((parents[par], par))
-                rules.append(f"+ /{glob_escape(parents[par])}/{glob_escape(os.path.basename(p))}")
-        if not upstream:
-            raise RuntimeError("None of the shared files or folders exist any more.")
-        rules.append("- **")
-        toks = ['"%s"' % f"{n}={p.replace(chr(92), '/')}".replace('"', '""') for n, p in upstream]
-        cfg = os.path.join(self.tmp, "rclone.conf")
-        with open(cfg, "w", encoding="utf-8") as f:
-            f.write("[share]\ntype = combine\nupstreams = " + " ".join(toks) + "\n")
-        flt = os.path.join(self.tmp, "filter.txt")
-        with open(flt, "w", encoding="utf-8") as f:
-            f.write("\n".join(rules) + "\n")
-        return cfg, flt
-
     def start(self):
-        if not self.rclone:
-            raise RuntimeError("rclone not found. Install it (winget install Rclone.Rclone) or bundle rclone.exe.")
+        if not self.dufs:
+            raise RuntimeError("dufs not found. Install it (winget install sigoden.Dufs) or bundle dufs.exe.")
+        tree = ShareTree(self.items)
+        if not tree.mounts:
+            raise RuntimeError("None of the shared files or folders exist any more.")
         self.tmp = tempfile.mkdtemp(prefix="fb_send_")
+        secret = secrets.token_hex(24)
+        # Inherited DUFS_* variables could switch on uploads / deletes: start from a clean slate.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DUFS_")}
+        env["DUFS_AUTH"] = f"{AUTH_USER}:{secret}@/"
+        backends = {}
         try:
-            cfg, flt = self._build()
+            for root in tree.roots():
+                inner = free_port()
+                cmd = [self.dufs, root, "--bind", "127.0.0.1", "--port", str(inner)]    # read-only by default
+                proc = subprocess.Popen(cmd, env=env, cwd=self.tmp, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                        encoding="utf-8", errors="replace", creationflags=NOWIN)
+                self.procs.append(proc)
+                threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+                backends[root] = inner
+                for _ in range(60):                       # wait for dufs to listen (max ~6 s)
+                    if proc.poll() is not None or port_open("127.0.0.1", inner, 0.2):
+                        break
+                    time.sleep(0.1)
+                if proc.poll() is not None or not port_open("127.0.0.1", inner, 0.5):
+                    time.sleep(0.1)
+                    tail = "\n".join(list(self.log)[-5:]) or f"exit code {proc.poll()}"
+                    raise RuntimeError("dufs failed to start:\n" + tail)
+            self.watcher = ShareWatcher(self.items, on_change=self.on_change).start()
+            self.proxy = ShareProxy(self.port, None, AUTH_USER, self.pin, self.on_event, self.on_transfer,
+                                    watcher=self.watcher, label=self.name, tree=tree, backends=backends,
+                                    inner_auth="Basic " + base64.b64encode(f"{AUTH_USER}:{secret}".encode()).decode()
+                                    ).start()
+        except OSError as e:
+            self.stop()
+            raise RuntimeError(f"Could not start sharing on port {self.port} ({e.strerror or e}).")
         except Exception:
             self.stop()
             raise
-        inner = free_port()
-        # --dir-cache-time 1s: folder listings are re-read from disk every second, so a file that was moved,
-        # renamed or deleted disappears at once instead of staying listed (and hanging downloads) for 5 minutes.
-        cmd = [self.rclone, "serve", "webdav", "share:", "--config", cfg, "--filter-from", flt,
-               "--addr", f"127.0.0.1:{inner}", "--user", AUTH_USER, "--pass", self.pin, "--read-only",
-               "--dir-cache-time", "1s", "-v"]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                     encoding="utf-8", errors="replace", creationflags=NOWIN)
-        threading.Thread(target=self._read, daemon=True).start()
-        for _ in range(60):                       # wait for rclone to listen (max ~6 s)
-            if self.proc.poll() is not None:
-                break
-            if port_open("127.0.0.1", inner, 0.2):
-                break
-            time.sleep(0.1)
-        if self.proc.poll() is not None:
-            tail = "\n".join(list(self.log)[-5:])
-            self.stop()
-            raise RuntimeError("rclone failed to start:\n" + tail)
-        try:
-            self.watcher = ShareWatcher(self.items, on_change=self.on_change).start()
-            self.proxy = ShareProxy(self.port, inner, AUTH_USER, self.pin, self.on_event, self.on_transfer,
-                                    watcher=self.watcher, label=self.name).start()
-        except OSError as e:
-            self.stop()
-            raise RuntimeError(f"Port {self.port} is not available ({e.strerror or e}).")
         threading.Thread(target=self._ticker, daemon=True).start()
         return self
 
-    def _read(self):
+    def _read(self, proc):
         try:
-            for line in self.proc.stderr:
+            for line in proc.stdout:                      # keep draining so dufs never blocks on its log
                 self.log.append(line.strip())
         except Exception:
             pass
@@ -973,18 +1165,20 @@ class Share:
     def _ticker(self):
         while self.alive():
             time.sleep(1)
-            self.proxy.tick()
+            if self.proxy:
+                self.proxy.tick()
 
     def alive(self):
-        return bool(self.proc and self.proc.poll() is None and self.proxy and self.proxy.httpd)
+        return bool(self.procs and all(p.poll() is None for p in self.procs) and self.proxy and self.proxy.httpd)
 
     def stop(self):
         if self.watcher:
             self.watcher.stop()
         if self.proxy:
             self.proxy.stop()
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        for p in self.procs:
+            if p.poll() is None:
+                p.terminate()
         if self.tmp:
             shutil.rmtree(self.tmp, ignore_errors=True)
             self.tmp = None

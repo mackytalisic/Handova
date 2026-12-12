@@ -2,5 +2,6 @@ customtkinter
 pillow
 qrcode
 pystray
-opencv-python-headless
+pyzbar
 psutil
+comtypes; sys_platform == "win32"

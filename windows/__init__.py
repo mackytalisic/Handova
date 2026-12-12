@@ -1,0 +1,1 @@
+"""Handova desktop application package."""

@@ -22,10 +22,13 @@ from tkinter import Frame, filedialog, messagebox, ttk
 import customtkinter as ctk
 from PIL import Image, ImageTk
 
-from fb_core import (APP_NAME, AUTH_USER, DEFAULT_PORT, NOWIN, PORT_SPAN, SCAN_PORTS, History, Share, cli,
-                     config_dir, dir_size, find_rclone, find_senders, fmt_eta, fw_add, fw_exists, fw_remove,
-                     fw_supported, human, load_json, local_ips, make_payload, parse_payload, port_open,
-                     public_ip, rclone_source, rclone_version, save_json, scan_nearby, tailscale_name_map,
+from ..utils.paths import asset_path as app_asset
+from ..utils.qr import decode_qr_clipboard, decode_qr_image
+
+from ..core.transfer import (APP_NAME, AUTH_USER, DEFAULT_PORT, NOWIN, PORT_SPAN, SCAN_PORTS, History, Share, cli,
+                     config_dir, dir_size, find_dufs, find_senders, fmt_eta, fw_add, fw_exists, fw_remove,
+                     fw_supported, human, load_json, local_ips, make_payload, parse_payload, port_open, source_addr, source_url, http_conn,
+                     public_ip, dufs_source, dufs_version, save_json, scan_nearby, tailscale_name_map,
                      fw_rule_ports,
                      tailscale_status)
 
@@ -40,6 +43,27 @@ def open_path(p):
             subprocess.Popen(["xdg-open", p])
     except Exception:
         pass
+
+def copy_text(widget, text):
+    """Put text on the clipboard (stays after the window that copied it closes)."""
+    widget.clipboard_clear()
+    widget.clipboard_append(text)
+    try:
+        widget.update()
+    except Exception:
+        pass
+
+
+def show_error(app, message, details="", title=None, owner=None, kind="error"):
+    """An error / warning window whose text can be selected and copied (native message boxes can't do that).
+    Falls back to the native box if the window itself cannot be built."""
+    try:
+        from .dialogs import ErrorDialog
+        ErrorDialog(app, message, details=details, title=title, owner=owner, kind=kind)
+    except Exception:
+        (messagebox.showwarning if kind == "warning" else messagebox.showerror)(
+            APP_NAME, message + (("\n\n" + details) if details else ""))
+
 
 # ---------------------------------------------------------------- theme
 BG, SIDE, CARD, CARD2, LINE = "#0d0f13", "#12151b", "#171b22", "#1d222b", "#272d38"
@@ -138,26 +162,6 @@ def set_empty(ph, empty):
         ph.place_forget()
 
 
-def app_asset(name):
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(base, "assets", name)
-
-
 def brand_image(size=64):
     with Image.open(app_asset("handova.png")) as icon:
         return icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
-
-
-def decode_qr_image(path):
-    import cv2
-    import numpy as np
-    img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if img is None:
-        return None
-    det = cv2.QRCodeDetector()
-    for scale in (1.0, 0.5, 2.0):
-        im = img if scale == 1.0 else cv2.resize(img, None, fx=scale, fy=scale)
-        txt, _, _ = det.detectAndDecode(im)
-        if txt:
-            return txt
-    return None

@@ -53,3 +53,7 @@ dist*/
 
 # Incoming Claude source snapshot; merged source lives under android/app/src/main/
 From Claude Sonnet 5.5/
+
+# Python packaging outputs
+/build/
+/dist/

@@ -1,10 +1,10 @@
 """The main window: navigation between pages, the system tray, and close/quit behaviour."""
 from . import state
 from .common import *
-from .dialogs import CloseDialog, RcloneMissingDialog, SettingsDialog
-from .history_page import HistoryPage
-from .receiver_page import ReceiverPage
-from .sender_page import SenderPage
+from .dialogs import CloseDialog, DufsMissingDialog, SettingsDialog
+from .pages.history import HistoryPage
+from .pages.receiver import ReceiverPage
+from .pages.sender import SenderPage
 from .state import HIST
 
 # ---------------------------------------------------------------- app
@@ -40,6 +40,7 @@ class App(ctk.CTk):
         # Avoid CustomTkinter's delayed Windows title-bar redraw during startup.
         self._deactivate_windows_window_header_manipulation = True
         super().__init__(fg_color=BG)
+        self._shutting_down = False
         self.withdraw()
         self._startup_alpha = os.name == "nt"
         if self._startup_alpha:
@@ -137,8 +138,14 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.pump)
         self.after(800, self.cleanup_firewall_rules)
-        if not state.RCLONE:
-            self.after(500, lambda: RcloneMissingDialog(self))
+        try:                                                  # a public-link helper left running by a crashed session
+            from ..core import netsetup
+            threading.Thread(target=netsetup.QuickTunnel.reap_orphans, daemon=True).start()
+            threading.Thread(target=netsetup.SshTunnel.reap_orphans, daemon=True).start()
+        except Exception:
+            pass
+        if not state.DUFS:
+            self.after(500, lambda: DufsMissingDialog(self))
 
     def show(self, key):
         pages = {"send": self.sender, "recv": self.receiver, "hist": self.history}
@@ -162,24 +169,24 @@ class App(ctk.CTk):
             pass
         self.after(80, self.pump)
 
-    # ---- rclone location
-    def set_rclone(self, path, custom):
+    # ---- dufs location
+    def set_dufs(self, path, custom):
         if custom:
-            self.settings["rclone_path"] = path
+            self.settings["dufs_path"] = path
         else:
-            self.settings.pop("rclone_path", None)
+            self.settings.pop("dufs_path", None)
         save_json("settings.json", self.settings)
-        state.RCLONE = find_rclone(self.settings.get("rclone_path"))
-        return state.RCLONE
+        state.DUFS = find_dufs(self.settings.get("dufs_path"))
+        return state.DUFS
 
-    def redetect_rclone(self):
-        state.RCLONE = find_rclone(self.settings.get("rclone_path"))
-        return bool(state.RCLONE)
+    def redetect_dufs(self):
+        state.DUFS = find_dufs(self.settings.get("dufs_path"))
+        return bool(state.DUFS)
 
-    def need_rclone(self):
-        if state.RCLONE and os.path.isfile(state.RCLONE):
+    def need_dufs(self):
+        if state.DUFS and os.path.isfile(state.DUFS):
             return True
-        RcloneMissingDialog(self)
+        DufsMissingDialog(self)
         return False
 
     # ---- firewall helper (shared by sender banner + settings)
@@ -356,6 +363,7 @@ class App(ctk.CTk):
         if (self.sender.busy() or self.receiver.busy()) and not messagebox.askyesno(
                 APP_NAME, "A share or download is active. Quit anyway?"):
             return
+        self._shutting_down = True
         self.sender.shutdown()
         self.receiver.shutdown()
         self.cleanup_firewall_rules(force=True)
