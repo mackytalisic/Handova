@@ -6,6 +6,7 @@ Handova build script  ->  dist/Handova.zip (portable) and dist/Handova-Setup.exe
   python build.py --no-bundle     omit dufs from Windows outputs (not the APK)
   python build.py --dufs PATH   use this dufs.exe in Windows outputs
   python build.py --package-only ZIP an existing dist/Handova folder
+  python build.py --dist-dir dist-next build into a different output folder
   python build.py --installer     Windows installer (Inno Setup): Program Files + uninstaller
   python build.py --layout internal   keep PyInstaller's _internal folder (default is flat)
   python build.py --apk           build the Android APK only
@@ -252,7 +253,7 @@ def build_android_apk(dry_run=False):
     if not os.path.isfile(script):
         sys.exit("Android build script not found: " + script)
     cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]
-    target = os.path.join(HERE, "dist", "Handova-android-release.apk")
+    target = os.path.join(APP_DIST, "Handova-android-release.apk")
     print("\nAndroid APK build ->", target)
     if dry_run:
         print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
@@ -261,6 +262,7 @@ def build_android_apk(dry_run=False):
 
 
 def main():
+    global APP_DIST
     ap = argparse.ArgumentParser(description="Build Handova")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--bundle", action="store_true")
@@ -269,6 +271,8 @@ def main():
     ap.add_argument("--skip-install", action="store_true", help="don't pip install requirements")
     ap.add_argument("--package-only", action="store_true", help="ZIP the existing onedir build without rebuilding")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--dist-dir", default=APP_DIST,
+                    help="output directory (default: dist); use another path if an existing build is locked")
     ap.add_argument("--layout", choices=("flat", "internal"), default="flat",
                     help="flat: everything in the Handova folder (default); internal: PyInstaller's _internal subfolder")
     ap.add_argument("--version", default=APP_VERSION, help="version shown in the installer")
@@ -283,6 +287,8 @@ def main():
     ap.add_argument("--apk", dest="include_apk", action="store_true",
                     help="build the Android debug APK")
     a = ap.parse_args()
+
+    APP_DIST = os.path.abspath(a.dist_dir if os.path.isabs(a.dist_dir) else os.path.join(HERE, a.dist_dir))
 
     if a.dry_run:
         no_windows_outputs_requested = a.include_zip is None and a.include_installer is None
@@ -311,7 +317,7 @@ def main():
 
     if a.package_only:
         if a.dry_run:
-            print("Would package the existing dist\\Handova folder.")
+            print("Would package the existing app folder:", os.path.join(APP_DIST, "Handova"))
             if a.include_apk:
                 build_android_apk(dry_run=True)
             return
