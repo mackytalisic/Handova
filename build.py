@@ -76,6 +76,36 @@ def remove_legacy_qrscan(app_dir):
         os.remove(old_scanner)
 
 
+def _remove_build_target(path, parent):
+    """Remove one build target, refusing the parent itself or paths outside it."""
+    parent = os.path.abspath(parent)
+    path = os.path.abspath(path)
+    try:
+        inside_parent = os.path.commonpath((parent, path)) == parent
+    except ValueError:
+        inside_parent = False
+    if path == parent or not inside_parent:
+        raise ValueError(f"Refusing to remove path outside the build target: {path}")
+    if os.path.islink(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def clean_build_outputs():
+    """Clear this project's PyInstaller workspace and named Handova dist outputs."""
+    if os.path.abspath(APP_DIST) == os.path.abspath(HERE):
+        raise ValueError("--dist-dir cannot be the project root")
+
+    _remove_build_target(APP_BUILD, HERE)
+    for name in ("Handova", "Handova.zip", "Handova-Setup.exe",
+                 "Handova-android-release.apk", "Handova.exe"):
+        _remove_build_target(os.path.join(APP_DIST, name), APP_DIST)
+    os.makedirs(APP_DIST, exist_ok=True)
+
+
 def choose_build_options():
     """Show clickable build choices. Portable ZIP is selected by default.
     dufs is tiny, so Windows outputs always bundle it -- there is no checkbox for that any more."""
@@ -340,6 +370,9 @@ def main():
     if a.include_apk and not a.include_zip and not a.include_installer:
         build_android_apk(dry_run=a.dry_run)
         return
+
+    if not a.dry_run:
+        clean_build_outputs()
 
     if not a.skip_install and not a.dry_run:
         install = [sys.executable, "-m", "pip", "install", "-r", os.path.join(HERE, "requirements.txt")]
