@@ -2,15 +2,30 @@ plugins { id 'com.android.application' }
 
 def handovaVersion = rootProject.file('../VERSION').text.trim()
 
+// cloudflared (Cloudflare's tunnel program) is packaged as libcloudflared.so: Android only lets an app run programs from there.
+// It is downloaded once into android/tooling and checked against this SHA-256 before it goes into the APK.
+def cloudflaredVersion = '2026.11.1'
+def cloudflaredSha256 = 'b155cec3e48e489cfb8e5c602769fb8c771083018d8881d68b4d18a791567c5a'
+def cloudflaredCache = rootProject.file('tooling/cloudflared-' + cloudflaredVersion + '-linux-arm64')
+def cloudflaredLibs = layout.buildDirectory.dir('generated/cloudflared/jniLibs')
+
 android {
-    namespace 'com.filebridge.android'
+    namespace 'com.handova.android'
     compileSdk 35
     defaultConfig {
-        applicationId 'com.filebridge.android'
+        applicationId 'com.handova.android'
         minSdk 29
         targetSdk 35
         versionCode 2
         versionName handovaVersion
+    }
+    sourceSets.main.jniLibs.srcDir(cloudflaredLibs.get().asFile)
+    defaultConfig.ndk { abiFilters 'arm64-v8a' }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true                       // extract to disk so the program can be started
+            keepDebugSymbols += '**/libcloudflared.so'      // leave the Go program untouched
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
@@ -33,4 +48,35 @@ dependencies {
         exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
         exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
     }
+}
+
+tasks.register('fetchCloudflared') {
+    description = 'Downloads cloudflared for arm64 phones and places it as libcloudflared.so'
+    outputs.dir(cloudflaredLibs)
+    doLast {
+        def sha = { File f ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { i -> byte[] b = new byte[65536]; int n; while ((n = i.read(b)) > 0) md.update(b, 0, n) }
+            md.digest().collect { String.format('%02x', it) }.join()
+        }
+        if (!cloudflaredCache.exists() || sha(cloudflaredCache) != cloudflaredSha256) {
+            cloudflaredCache.parentFile.mkdirs()
+            def url = 'https://github.com/cloudflare/cloudflared/releases/download/' + cloudflaredVersion + '/cloudflared-linux-arm64'
+            logger.lifecycle('Downloading ' + url)
+            def part = new File(cloudflaredCache.path + '.part')
+            new URL(url).withInputStream { i -> part.withOutputStream { o -> o << i } }
+            if (sha(part) != cloudflaredSha256) {
+                part.delete()
+                throw new GradleException('cloudflared failed its SHA-256 check, so it was not used.')
+            }
+            part.renameTo(cloudflaredCache)
+        }
+        def dest = new File(cloudflaredLibs.get().asFile, 'arm64-v8a')
+        dest.mkdirs()
+        java.nio.file.Files.copy(cloudflaredCache.toPath(), new File(dest, 'libcloudflared.so').toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+tasks.configureEach { t ->
+    if (t.name.startsWith('merge') && t.name.endsWith('JniLibFolders')) t.dependsOn('fetchCloudflared')
 }

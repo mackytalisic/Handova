@@ -683,23 +683,14 @@ class SettingsDialog(Dialog):
             "into Windows 10/11, so nothing is downloaded. Cloudflare falls back to SSH if it fails (download problem, rate limit). "
             "Applies to the next public link.", text_color=MUTED, font=F(12), wraplength=520, pady=(0, 20))
 
-        # -- dufs
+        # -- dufs (always bundled with the app now; nothing to pick here any more)
         lab("dufs", font=F(14, True))
         self.rc_state = lab("Checking…", text_color=MUTED, wraplength=520)
         self.rc_loading = ctk.CTkProgressBar(body, mode="indeterminate", height=5, progress_color=ACCENT)
         self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
         self.rc_loading.start()
-        self.rc_entry = entry(body, placeholder_text=r"C:\path\to\dufs.exe   (leave empty for automatic)")
-        if app.settings.get("dufs_path"):
-            self.rc_entry.insert(0, app.settings["dufs_path"])
-        self.rc_entry.pack(fill="x", padx=16, pady=(8, 6))
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(anchor="w", padx=16)
-        button(row, "Browse…", self.rc_browse, "ghost", 90).pack(side="left")
-        button(row, "Apply", self.rc_apply, "primary", 80).pack(side="left", padx=6)
-        button(row, "Auto-detect", self.rc_auto, "ghost", 110).pack(side="left")
-        lab("Order used when automatic: bundled with the app ▸ next to the app ▸ PATH ▸ WinGet install.",
-            text_color=MUTED, font=F(12), wraplength=520, pady=(6, 20))
+        lab("Bundled with Handova (about 2 MB) -- there is nothing to configure.", text_color=MUTED, font=F(12),
+            wraplength=520, pady=(2, 20))
         self.refresh_rc()
 
         # -- firewall
@@ -742,7 +733,58 @@ class SettingsDialog(Dialog):
         button(body, "Diagnostics & logs", lambda: DiagnosticsDialog(self.app, owner=self), "ghost", 180).pack(
             anchor="w", padx=16, pady=(4, 12))
 
+        # -- cache / app data on disk
+        lab("Storage", font=F(14, True))
+        lab("Handova's settings and what it has sent / received are saved here (not the shared files "
+            "themselves).", text_color=MUTED, font=F(12), wraplength=520)
+        self.cache_state = lab("Checking…", text_color=MUTED, wraplength=520, pady=(4, 2))
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(anchor="w", padx=16, pady=(4, 2))
+        button(row, "Open folder", self.open_cache_dir, "ghost", 110).pack(side="left")
+        button(row, "Clear saved history", self.clear_cache_history, "ghost", 150).pack(side="left", padx=6)
+        button(row, "Reset settings", self.reset_cache_settings, "flat", 130).pack(side="left")
+        lab("Clear saved history removes the Sent / Received lists. Reset settings puts the options above "
+            "back to their defaults; your shares and saved senders are kept either way.",
+            text_color=MUTED, font=F(11), wraplength=520, pady=(4, 20))
+        self.refresh_cache_state()
+
     TUNNEL_CHOICES = {"Cloudflare (downloads a helper once)": "cloudflare", "SSH (no download)": "ssh"}
+
+    # ---- cache / app data
+    def refresh_cache_state(self):
+        def work():
+            try:
+                size = human(dir_size(config_dir()))
+            except OSError:
+                size = "unknown"
+            ui(self._cache_state_show, size)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cache_state_show(self, size):
+        if self.winfo_exists():
+            self.cache_state.configure(text=f"{config_dir()}   ·   {size} on disk")
+
+    def open_cache_dir(self):
+        open_path(config_dir())
+
+    def clear_cache_history(self):
+        if not messagebox.askyesno(APP_NAME, "Clear the Sent and Received history lists? This cannot be undone.",
+                                   parent=self):
+            return
+        state.HIST.clear("sent")
+        state.HIST.clear("received")
+        self.app.history.refresh()
+        self.refresh_cache_state()
+
+    def reset_cache_settings(self):
+        if not messagebox.askyesno(APP_NAME, "Reset Handova's settings to their defaults? Your shares and saved "
+                                   "senders are kept.", parent=self):
+            return
+        self.app.settings.clear()
+        save_json("settings.json", self.app.settings)
+        self.refresh_cache_state()
+        self.destroy()
+        SettingsDialog(self.app)
 
     def set_tunnel(self, v):
         self.app.settings["tunnel_provider"] = self.TUNNEL_CHOICES[v]
@@ -766,7 +808,8 @@ class SettingsDialog(Dialog):
             if ver:
                 ui(self._rc_show, f"{ver}\n{path}\nSource: {src}", MUTED)
             else:
-                ui(self._rc_show, "dufs not found — locate it with Browse… or install it (winget install sigoden.Dufs).", WARN)
+                ui(self._rc_show, "dufs not found -- this build may be missing it; try reinstalling Handova, or "
+                                  "run “winget install sigoden.Dufs”.", WARN)
         threading.Thread(target=work, daemon=True).start()
 
     def _rc_show(self, text, color):
@@ -777,48 +820,6 @@ class SettingsDialog(Dialog):
             except Exception:
                 pass
             self.rc_state.configure(text=text, text_color=color)
-
-    def rc_browse(self):
-        p = filedialog.askopenfilename(parent=self, title="Select dufs executable",
-                                       filetypes=[("dufs", "dufs.exe dufs"), ("All files", "*.*")])
-        if p:
-            self.rc_entry.delete(0, "end")
-            self.rc_entry.insert(0, os.path.normpath(p))
-
-    def rc_apply(self):
-        p = self.rc_entry.get().strip().strip('"')
-        if not p:
-            return self.rc_auto()
-        if os.path.isdir(p):
-            for n in ("dufs.exe", "dufs"):
-                if os.path.isfile(os.path.join(p, n)):
-                    p = os.path.join(p, n)
-                    break
-        self.rc_state.configure(text="Testing…", text_color=MUTED)
-        try:
-            self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
-            self.rc_loading.start()
-        except Exception:
-            pass
-
-        def work():
-            ver = dufs_version(p) if os.path.isfile(p) else None
-            ui(self._rc_applied, p, ver)
-        threading.Thread(target=work, daemon=True).start()
-
-    def _rc_applied(self, p, ver):
-        if not ver:
-            self.refresh_rc()
-            return show_error(self.app, "That file did not respond like dufs (“dufs --version” failed).", owner=self)
-        self.app.set_dufs(p, custom=True)
-        self.rc_entry.delete(0, "end")
-        self.rc_entry.insert(0, p)
-        self.refresh_rc()
-
-    def rc_auto(self):
-        self.app.set_dufs(None, custom=False)
-        self.rc_entry.delete(0, "end")
-        self.refresh_rc()
 
     # ---- firewall
     def _p(self):

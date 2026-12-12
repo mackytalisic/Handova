@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -128,7 +128,7 @@ final class Dialogs {
         LinearLayout quick = Ui.horizontal(a);
         s.add(quick, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 14));
 
-        s.add(Ui.label(a, "Address  (ip:port)"));
+        s.add(Ui.label(a, "Address  (ip:port or https:// link)"));
         final EditText addr = Ui.field(a, "192.168.1.20:" + Store.DEFAULT_PORT, existing != null ? existing.address() : "");
         addr.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         s.add(addr, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
@@ -148,6 +148,15 @@ final class Dialogs {
             s.dismiss();
             save.accept(d);
         })), Ui.weight(1));
+        quick.addView(Ui.button(a, "Photo", R.drawable.ic_qr, Ui.GHOST, v -> a.pickQrPhoto(text -> {
+            Store.Sender d = Net.parsePayload(text);
+            if (d == null) {
+                Ui.toast(a, "That QR code is not a Handova share");
+                return;
+            }
+            s.dismiss();
+            save.accept(d);
+        })), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
         quick.addView(Ui.button(a, "Nearby", R.drawable.ic_nearby, Ui.GHOST, v -> nearby(a, (ip, port, n) -> {
             addr.setText(ip + ":" + port);
             if (name.getText().toString().trim().isEmpty()) name.setText(n);
@@ -156,7 +165,8 @@ final class Dialogs {
 
         s.add(Ui.button(a, editing ? "Save changes" : "Add sender", editing ? R.drawable.ic_check : R.drawable.ic_add, Ui.PRIMARY, v -> {
             String ad = addr.getText().toString().trim(), pn = pin.getText().toString().trim();
-            Store.Sender d = ad.isEmpty() || pn.isEmpty() ? null : Net.parsePayload(ad + " " + pn);
+            Store.Sender d = ad.isEmpty() ? null : pn.isEmpty() ? (ad.contains("pin=") ? Net.parsePayload(ad) : null) : Net.parsePayload(ad + " " + pn);
+            if (d != null && d.pin.isEmpty()) d = null;
             if (d == null) {
                 Ui.toast(a, "Address and PIN are required");
                 return;
@@ -235,6 +245,29 @@ final class Dialogs {
         s.show();
     }
 
+    /** QR of a public https link: the same link plus the PIN, which the Windows app and this app both read. */
+    static void showLinkQr(MainActivity a, String url, String pin, String name) {
+        Ui.Sheet s = Ui.sheet(a, name + " · public link", "On the other device open Handova ▸ Receive ▸ Add sender ▸ Scan QR (or Photo).");
+        try {
+            int px = Ui.dp(a, 240);
+            ImageView img = new ImageView(a);
+            img.setImageBitmap(Net.qr(Net.linkPayload(url, pin, name), px));
+            img.setBackground(Ui.shape(a, 0xffffffff, 16, 0));
+            img.setPadding(Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 12));
+            LinearLayout.LayoutParams p = Ui.lp(px + Ui.dp(a, 24), px + Ui.dp(a, 24));
+            p.gravity = Gravity.CENTER_HORIZONTAL;
+            s.add(img, p);
+        } catch (Exception e) {
+            s.add(Ui.text(a, "Could not create the QR code: " + e.getMessage(), 13, Ui.BAD, false));
+        }
+        TextView t = Ui.text(a, url + "\nPIN  " + pin, 14, Ui.TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setLineSpacing(0, 1.25f);
+        s.add(t, Ui.margins(Ui.lp(-1, -2), a, 0, 16, 0, 16));
+        s.add(Ui.button(a, "Copy link and PIN", R.drawable.ic_copy, Ui.GHOST, v -> copy(a, "Handova", url + " " + pin)));
+        s.show();
+    }
+
     // ------------------------------------------------------------------ pick which address of this phone to share on
     static void addressPicker(final MainActivity a, final String currentIp, final Consumer<String[]> chosen) {
         final Ui.Sheet s = Ui.sheet(a, "Your address", "Other devices connect to the address you pick. Use the Wi-Fi one for devices on the same router.");
@@ -269,17 +302,6 @@ final class Dialogs {
         fill[0].run();
         LinearLayout row = Ui.horizontal(a);
         row.addView(Ui.button(a, "Refresh", R.drawable.ic_refresh, Ui.GHOST, v -> fill[0].run()), Ui.weight(1));
-        row.addView(Ui.button(a, "Public IP", R.drawable.ic_nearby, Ui.GHOST, v -> new Thread(() -> {
-            final String ip = Net.publicIp();
-            a.runOnUiThread(() -> {
-                if (ip == null) {
-                    Ui.toast(a, "Could not get the public IP (offline?)");
-                } else {
-                    s.dismiss();
-                    chosen.accept(new String[]{ip, "  Public — needs port forward"});
-                }
-            });
-        }).start()), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
         s.add(row, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 0));
         s.show();
     }
@@ -288,7 +310,7 @@ final class Dialogs {
         Ui.info(a, "How devices connect",
                 "Same Wi-Fi or router: pick the Wi-Fi address and share. Nothing leaves your network, so no mobile data is used.\n\n"
                         + "Phone hotspot: turn on the hotspot, connect the other device to it, then pick the Hotspot address.\n\n"
-                        + "Different networks: use Tailscale or a VPN on both devices and pick the Tailscale address. A public IP only works if your router forwards the port.\n\n"
+                        + "Different networks: switch on “Public link” for this share to get a free https link that works from anywhere, or use Tailscale / a VPN on both devices.\n\n"
                         + "Keep Handova allowed to run in the background so shares stay alive with the screen off.");
     }
 }

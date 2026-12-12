@@ -286,7 +286,7 @@ def local_ips():
     return res or ["127.0.0.1  (local)"]
 
 
-def probe_filebridge(ip, port, timeout=0.5):
+def probe_handova(ip, port, timeout=0.5):
     """Returns (hostname, share_name) if a Handova sender listens on ip:port, else None."""
     if not port_open(ip, port, timeout):
         return None
@@ -295,8 +295,8 @@ def probe_filebridge(ip, port, timeout=0.5):
         conn.request("GET", "/")
         resp = conn.getresponse()
         resp.read()
-        host = resp.getheader("X-FileBridge")
-        share = resp.getheader("X-FileBridge-Share") or ""
+        host = resp.getheader("X-Handova")
+        share = resp.getheader("X-Handova-Share") or ""
         conn.close()
         if host is not None:
             return host or ip, share
@@ -310,7 +310,7 @@ def find_senders(host, ports=SCAN_PORTS, timeout=1.5):
     from concurrent.futures import ThreadPoolExecutor
     ports = list(ports)
     with ThreadPoolExecutor(max_workers=len(ports)) as ex:
-        res = list(ex.map(lambda p: probe_filebridge(host, p, timeout), ports))
+        res = list(ex.map(lambda p: probe_handova(host, p, timeout), ports))
     return [(p, (r[1] or r[0])) for p, r in zip(ports, res) if r]
 
 
@@ -343,7 +343,7 @@ def scan_nearby(ports=SCAN_PORTS, include_self=False, progress=None, timeout=0.5
     def probe(job):
         ip, port, kind = job
         found = None
-        r = probe_filebridge(ip, port, timeout)
+        r = probe_handova(ip, port, timeout)
         if r:
             host, share = r
             found = {"ip": ip, "port": port, "name": host + (f" \u00b7 {share}" if share else ""), "kind": kind}
@@ -510,7 +510,7 @@ class UPnPPortMapping:
 
 # ------------------------------------------------------------------ firewall (Windows)
 def fw_rule_name(port):
-    return f"FileBridge-{port}"
+    return f"Handova-{port}"
 
 
 def fw_supported():
@@ -530,7 +530,7 @@ def fw_exists(port):
 
 
 def fw_rule_ports():
-    """List ports with rules named FileBridge-PORT, including rules from earlier app sessions."""
+    """List ports with rules named Handova-PORT, including rules from earlier app sessions."""
     if not IS_WIN:
         return set()
     try:
@@ -542,7 +542,7 @@ def fw_rule_ports():
         for line in r.stdout.splitlines():
             key, sep, value = line.partition(":")
             if sep and key.strip().lower() == "rule name":
-                match = re.fullmatch(r"FileBridge-(\d+)", value.strip(), re.IGNORECASE)
+                match = re.fullmatch(r"Handova-(\d+)", value.strip(), re.IGNORECASE)
                 if match and 1 <= int(match.group(1)) <= 65535:
                     ports.add(int(match.group(1)))
         return ports
@@ -581,7 +581,7 @@ def fw_remove(port):
 # ------------------------------------------------------------------ QR payloads
 def make_payload(host, port, pin, name=""):
     q = f"pin={quote(pin)}" + (f"&name={quote(name)}" if name else "")
-    return f"filebridge://{host}:{port}?{q}"
+    return f"handova://{host}:{port}?{q}"
 
 
 def source_url(s):
@@ -601,9 +601,16 @@ def http_conn(s, timeout):
     return cls(s["host"], int(s["port"]), timeout=timeout)
 
 
+_PIN_LABEL_RE = re.compile(r"pin\s*[:=]\s*([^\s]+)", re.I)
+
+
 def parse_payload(text):
-    """Accepts filebridge://host:port?pin=..&name=..  |  'host[:port] pin'  |  an http(s):// link (+ pin as
-    ?pin=.. or a second word). Returns dict or None."""
+    """Accepts handova://host:port?pin=..&name=..  |  'host[:port] pin'  |  an http(s):// link (+ pin as
+    ?pin=.. , a 'PIN: ..' label, or a second word). Returns dict or None.
+
+    The public-link row's own "Copy" button hands out several lines ("https://xxxx.trycloudflare.com",
+    "User: fb", "PIN: 123456") so that a person can read it; pasting that whole block back into "Add
+    sender" must still find the PIN even though it is no longer simply the second word."""
     t = (text or "").strip()
     try:
         words = t.split()
@@ -613,10 +620,13 @@ def parse_payload(text):
                 return None
             q = parse_qs(u.query)
             scheme = u.scheme.lower()
-            pin = q.get("pin", [""])[0] or (words[1] if len(words) == 2 else "")
+            pin = q.get("pin", [""])[0]
+            if not pin:
+                m = _PIN_LABEL_RE.search(t)
+                pin = m.group(1) if m else (words[1] if len(words) == 2 else "")
             return {"host": u.hostname, "port": u.port or (443 if scheme == "https" else 80), "pin": pin,
                     "name": q.get("name", [u.hostname])[0], "scheme": scheme}
-        if t.lower().startswith("filebridge://"):
+        if t.lower().startswith("handova://"):
             u = urlparse(t)
             q = parse_qs(u.query)
             if not u.hostname:
@@ -809,8 +819,8 @@ class ShareProxy:
                 self.send_header("Content-Length", "0")
                 if code == 401:
                     self.send_header("WWW-Authenticate", 'Basic realm="Handova"')
-                    self.send_header("X-FileBridge", ascii_label(socket.gethostname()) or "pc")
-                    self.send_header("X-FileBridge-Share", ascii_label(proxy.label))
+                    self.send_header("X-Handova", ascii_label(socket.gethostname()) or "pc")
+                    self.send_header("X-Handova-Share", ascii_label(proxy.label))
                 self.end_headers()
 
             def visitor_ip(self):

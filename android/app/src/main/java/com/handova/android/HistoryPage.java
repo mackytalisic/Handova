@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.app.DownloadManager;
 import android.content.Intent;

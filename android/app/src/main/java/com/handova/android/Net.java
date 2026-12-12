@@ -1,9 +1,21 @@
-package com.filebridge.android;
+package com.handova.android;
 
+import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 
 import com.google.zxing.BarcodeFormat;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.DecodeHintType;
+import com.google.zxing.LuminanceSource;
+import com.google.zxing.MultiFormatReader;
+import com.google.zxing.NotFoundException;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.Result;
 import com.google.zxing.common.BitMatrix;
+import com.google.zxing.common.GlobalHistogramBinarizer;
+import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 import org.json.JSONObject;
@@ -35,6 +47,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +57,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /** WebDAV client for Handova senders (PC or phone), plus network helpers. */
 final class Net {
@@ -128,14 +147,36 @@ final class Net {
         }
     }
 
+    /** Opens a connection to a sender: plain TCP for ip:port senders, TLS (with host name check) for https public links. */
+    private static Socket openSocket(Store.Sender s, int connectMs, int readMs) throws IOException {
+        Socket raw = new Socket();
+        try {
+            raw.connect(new InetSocketAddress(s.host, s.portNumber()), connectMs);
+            raw.setSoTimeout(readMs);
+            if (!s.secure()) return raw;
+            SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, s.host, s.portNumber(), true);
+            ssl.setSoTimeout(Math.max(readMs, connectMs));
+            ssl.startHandshake();
+            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(s.host, ssl.getSession())) {
+                ssl.close();
+                throw new SSLPeerUnverifiedException("The certificate does not match " + s.host);
+            }
+            ssl.setSoTimeout(readMs);
+            return ssl;
+        } catch (IOException | RuntimeException e) {
+            try {
+                raw.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+    }
+
     static Resp request(Store.Sender s, String method, String target, String extraHeaders, int connectMs, int readMs)
             throws IOException {
-        int port = Integer.parseInt(s.port.trim());
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(s.host, port), connectMs);
-            socket.setSoTimeout(readMs);
+        try (Socket socket = openSocket(s, connectMs, readMs)) {
             OutputStream out = socket.getOutputStream();
-            String req = method + " " + target + " HTTP/1.1\r\nHost: " + s.host + ":" + port + "\r\nAuthorization: "
+            String req = method + " " + target + " HTTP/1.1\r\nHost: " + s.hostHeader() + "\r\nAuthorization: "
                     + auth(s.pin) + "\r\n" + extraHeaders + "Accept-Encoding: identity\r\nConnection: close\r\n"
                     + "Content-Length: 0\r\n\r\n";
             out.write(req.getBytes(StandardCharsets.US_ASCII));
@@ -294,7 +335,7 @@ final class Net {
 
     /** Long-poll for share changes. Throws HttpErr(404) when the sender does not support it (older senders). */
     static JSONObject changes(Store.Sender s, long since, int waitSec) throws Exception {
-        URL u = new URL("http://" + s.host + ":" + s.port + "/__fb__/changes?since=" + since + "&wait=" + waitSec);
+        URL u = new URL(s.baseUrl() + "/__fb__/changes?since=" + since + "&wait=" + waitSec);
         HttpURLConnection c = (HttpURLConnection) u.openConnection();
         try {
             c.setConnectTimeout(6000);
@@ -315,7 +356,7 @@ final class Net {
     }
 
     static HttpURLConnection openGet(Store.Sender s, String path, long from) throws IOException {
-        URL u = new URL("http://" + s.host + ":" + s.port + encPath("/" + path));
+        URL u = new URL(s.baseUrl() + encPath("/" + path));
         HttpURLConnection c = (HttpURLConnection) u.openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
@@ -332,10 +373,18 @@ final class Net {
             if (c == 403) return "this phone was blocked by the sender";
             if (c == 429) return "too many wrong PINs — wait 5 minutes";
             if (c == 404) return "not found on the sender (it may have been moved or deleted)";
+            if (c == 502 || c == 503 || c == 504 || c == 520 || c == 521 || c == 522 || c == 523 || c == 530) {
+                return "the public link is not answering (the sender may have stopped sharing or the link was turned off)";
+            }
             return "the sender answered with error " + c;
         }
-        if (e instanceof SocketTimeoutException || e instanceof ConnectException || e instanceof NoRouteToHostException
-                || e instanceof UnknownHostException) {
+        if (e instanceof UnknownHostException) {
+            return "can't find that address. Check it is typed correctly and that this phone is online";
+        }
+        if (e instanceof SSLException) {
+            return "the secure connection failed (" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()) + ")";
+        }
+        if (e instanceof SocketTimeoutException || e instanceof ConnectException || e instanceof NoRouteToHostException) {
             return "can't reach the sender. Check the address and port, that sharing is on, and that both devices are on the same network";
         }
         String m = e.getMessage();
@@ -414,21 +463,6 @@ final class Net {
         return KIND_ORDER.length - 1;
     }
 
-    static String publicIp() {
-        try {
-            HttpURLConnection c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(6000);
-            try (InputStream in = c.getInputStream()) {
-                java.io.BufferedReader r = new java.io.BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-                String s = r.readLine();
-                return s == null ? null : s.trim();
-            }
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     // ------------------------------------------------------------------ route (does a connection use Internet data?)
     private static long ipToLong(byte[] b) {
         long v = 0;
@@ -445,6 +479,15 @@ final class Net {
     static class Route {
         String text;
         boolean local;
+    }
+
+    static Route route(Store.Sender s) {
+        if (s.secure()) {
+            Route r = new Route();
+            r.text = "Public link (Cloudflare) · uses Internet data";
+            return r;
+        }
+        return route(s.host);
     }
 
     static Route route(String host) {
@@ -514,8 +557,8 @@ final class Net {
                 int k = line.indexOf(':');
                 if (k <= 0) continue;
                 String key = line.substring(0, k).trim().toLowerCase(Locale.ROOT), val = line.substring(k + 1).trim();
-                if (key.equals("x-filebridge")) host = val;
-                else if (key.equals("x-filebridge-share")) share = val;
+                if (key.equals("x-handova")) host = val;
+                else if (key.equals("x-handova-share")) share = val;
             }
             return host == null ? null : new String[]{host.isEmpty() ? ip : host, share};
         } catch (Exception e) {
@@ -586,15 +629,21 @@ final class Net {
 
     // ------------------------------------------------------------------ pairing
     static String payload(String host, int port, String pin, String name) {
-        return "filebridge://" + host + ":" + port + "?pin=" + android.net.Uri.encode(pin)
+        return "handova://" + host + ":" + port + "?pin=" + android.net.Uri.encode(pin)
                 + (name == null || name.isEmpty() ? "" : "&name=" + android.net.Uri.encode(name));
     }
 
-    /** Parses filebridge://host:port?pin=..&name=..  or "host[:port] pin". Returns null when it isn't a share code. */
+    /** Payload of a public link: the same https link plus the PIN, as the Windows app makes it. */
+    static String linkPayload(String url, String pin, String name) {
+        return url + "/?pin=" + android.net.Uri.encode(pin) + (name == null || name.isEmpty() ? "" : "&name=" + android.net.Uri.encode(name));
+    }
+
+    /** Parses handova://host:port?pin=..&name=.. , "host[:port] pin", or an http(s):// link (+ ?pin=.. or a second word).
+     *  Returns null when it isn't a share code. */
     static Store.Sender parsePayload(String text) {
         String t = text == null ? "" : text.trim();
         try {
-            if (t.toLowerCase(Locale.ROOT).startsWith("filebridge://")) {
+            if (t.toLowerCase(Locale.ROOT).startsWith("handova://")) {
                 android.net.Uri u = android.net.Uri.parse(t);
                 if (u.getHost() == null) return null;
                 String pin = u.getQueryParameter("pin");
@@ -602,6 +651,19 @@ final class Net {
                 String name = u.getQueryParameter("name");
                 int port = u.getPort() > 0 ? u.getPort() : Store.DEFAULT_PORT;
                 return new Store.Sender(name == null || name.isEmpty() ? u.getHost() : name, u.getHost(), Integer.toString(port), pin);
+            }
+            String lower = t.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("https://") || lower.startsWith("http://")) {
+                String[] words = t.split("\\s+");
+                android.net.Uri u = android.net.Uri.parse(words[0]);
+                if (u.getHost() == null) return null;
+                boolean secure = "https".equalsIgnoreCase(u.getScheme());
+                String pin = u.getQueryParameter("pin");
+                if ((pin == null || pin.isEmpty()) && words.length == 2) pin = words[1];
+                String name = u.getQueryParameter("name");
+                int port = u.getPort() > 0 ? u.getPort() : (secure ? 443 : 80);
+                return new Store.Sender(name == null || name.isEmpty() ? u.getHost() : name, u.getHost(), Integer.toString(port),
+                        pin == null ? "" : pin, secure ? "https" : "http");
             }
             String[] parts = t.split("\\s+");
             if (parts.length == 2) {
@@ -629,5 +691,69 @@ final class Net {
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         bmp.setPixels(pixels, 0, w, 0, 0, w, h);
         return bmp;
+    }
+
+    // ------------------------------------------------------------------ QR code from a photo or screenshot
+    private static Bitmap loadBitmap(Context c, Uri uri, int maxSide) throws IOException {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Could not open that image");
+            BitmapFactory.decodeStream(in, null, bounds);
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("That file is not an image");
+        int sample = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2;
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = sample;
+        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Could not open that image");
+            Bitmap b = BitmapFactory.decodeStream(in, null, o);
+            if (b == null) throw new IOException("Could not read that image");
+            return b;
+        }
+    }
+
+    private static String decodeBitmap(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        LuminanceSource plain = new RGBLuminanceSource(w, h, px);
+        EnumMap<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
+        hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
+        hints.put(DecodeHintType.POSSIBLE_FORMATS, Collections.singletonList(BarcodeFormat.QR_CODE));
+        MultiFormatReader reader = new MultiFormatReader();
+        reader.setHints(hints);
+        // normal and inverted (light-on-dark screenshots), each with two ways of turning grey into black and white
+        LuminanceSource[] sources = {plain, plain.invert()};
+        for (LuminanceSource src : sources) {
+            for (int kind = 0; kind < 2; kind++) {
+                try {
+                    BinaryBitmap bb = new BinaryBitmap(kind == 0 ? new HybridBinarizer(src) : new GlobalHistogramBinarizer(src));
+                    Result r = reader.decodeWithState(bb);
+                    if (r != null && r.getText() != null) return r.getText();
+                } catch (NotFoundException ignored) {
+                } catch (Exception ignored) {
+                } finally {
+                    reader.reset();
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Reads a QR code out of a picture (gallery photo or screenshot). Returns its text, or null when none was found. */
+    static String decodeQr(Context c, Uri uri) throws IOException {
+        for (int side : new int[]{2400, 1400, 800}) {
+            Bitmap b = loadBitmap(c, uri, side);
+            try {
+                String text = decodeBitmap(b);
+                if (text != null) return text;
+            } finally {
+                b.recycle();
+            }
+        }
+        return null;
     }
 }

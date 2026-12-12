@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -13,9 +13,9 @@ import android.os.IBinder;
 
 /** Keeps downloads alive while the app is in the background and shows their progress in the notification shade. */
 public class DownloadService extends Service {
-    static final String ACTION_CANCEL = "com.filebridge.android.CANCEL_DOWNLOAD";
+    static final String ACTION_CANCEL = "com.handova.android.CANCEL_DOWNLOAD";
     static final int NOTE = 414, DONE_NOTE = 415;
-    static final String CHANNEL = "filebridge_downloads";
+    static final String CHANNEL = "handova_downloads";
     private boolean running;
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {

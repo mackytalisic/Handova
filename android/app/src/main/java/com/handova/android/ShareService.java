@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -25,6 +25,7 @@ import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -52,11 +53,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Every share has its own port and PIN. The UI reads the live state straight from {@link #LIVE}.
  */
 public class ShareService extends Service {
-    static final String ACTION_START = "com.filebridge.android.START";
-    static final String ACTION_STOP = "com.filebridge.android.STOP";
-    static final String ACTION_STOP_ALL = "com.filebridge.android.STOP_ALL";
+    static final String ACTION_START = "com.handova.android.START";
+    static final String ACTION_STOP = "com.handova.android.STOP";
+    static final String ACTION_STOP_ALL = "com.handova.android.STOP_ALL";
     static final int NOTE = 412;
-    static final String CHANNEL = "filebridge";
+    static final String CHANNEL = "handova";
 
     // ------------------------------------------------------------------ shared state (read by the UI)
     static class Active {
@@ -73,6 +74,7 @@ public class ShareService extends Service {
 
     static class Client {
         final String ip;
+        volatile boolean viaLink;                       // reached through the public Cloudflare link
         final long first = System.currentTimeMillis();
         volatile long last = first, bytes, lastBytes;
         volatile double speed;
@@ -118,6 +120,8 @@ public class ShareService extends Service {
         volatile double totalSpeed;
         volatile String event = " ";
         volatile boolean stop;
+        volatile Tunnel tunnel;                       // the public https link, when one was made
+        boolean wantLink;
 
         Live(String id, String name, String pin, int port, String host, String via, ArrayList<Store.Item> items) {
             this.id = id;
@@ -155,6 +159,25 @@ public class ShareService extends Service {
     }
 
     // ------------------------------------------------------------------ helpers called by the UI
+    /** Makes (or remakes) the public Cloudflare link of a running share. */
+    static void startLink(Context c, String id) {
+        Live l = LIVE.get(id);
+        if (l == null) return;
+        Tunnel old = l.tunnel;
+        if (old != null && (old.state() == Tunnel.STARTING || old.state() == Tunnel.ON)) return;
+        if (old != null) old.stop();
+        Tunnel t = new Tunnel(c, l.port);
+        l.tunnel = t;
+        t.start();
+    }
+
+    static void stopLink(String id) {
+        Live l = LIVE.get(id);
+        if (l == null || l.tunnel == null) return;
+        l.tunnel.stop();
+        l.tunnel = null;
+    }
+
     static void start(Context c, Store.Share s, String host, String via) {
         Intent i = new Intent(c, ShareService.class).setAction(ACTION_START);
         ArrayList<String> uris = new ArrayList<>(), names = new ArrayList<>();
@@ -166,7 +189,7 @@ public class ShareService extends Service {
             dirs[k] = it.dir;
         }
         i.putExtra("id", s.id).putExtra("name", s.name).putExtra("pin", s.pin).putExtra("port", s.portNumber())
-                .putExtra("host", host).putExtra("via", via).putStringArrayListExtra("uris", uris)
+                .putExtra("host", host).putExtra("via", via).putExtra("link", s.publicLink).putStringArrayListExtra("uris", uris)
                 .putStringArrayListExtra("names", names).putExtra("dirs", dirs);
         c.startForegroundService(i);
     }
@@ -269,6 +292,7 @@ public class ShareService extends Service {
         }
         final Live l = new Live(id, i.getStringExtra("name"), i.getStringExtra("pin"), i.getIntExtra("port", Store.DEFAULT_PORT),
                 i.getStringExtra("host"), i.getStringExtra("via"), items);
+        l.wantLink = i.getBooleanExtra("link", false);
         LIVE.put(id, l);
         acquireLocks();
         pool.execute(() -> run(l));
@@ -289,6 +313,7 @@ public class ShareService extends Service {
         }
         l.index = buildIndex(l);
         l.state = "running";
+        if (l.wantLink && !l.stop) startLink(getApplicationContext(), l.id);
         pool.execute(() -> watch(l));
         try {
             while (!l.stop) {
@@ -334,6 +359,7 @@ public class ShareService extends Service {
         Live l = LIVE.remove(id);
         if (l == null) return;
         l.stop = true;
+        if (l.tunnel != null) l.tunnel.stop();
         try {
             if (l.server != null) l.server.close();
         } catch (Exception ignored) {
@@ -627,7 +653,15 @@ public class ShareService extends Service {
             int k = line.indexOf(':');
             if (k > 0) h.put(line.substring(0, k).trim().toLowerCase(Locale.ROOT), line.substring(k + 1).trim());
         }
-        String ip = ((InetSocketAddress) s.getRemoteSocketAddress()).getAddress().getHostAddress();
+        InetAddress remote = ((InetSocketAddress) s.getRemoteSocketAddress()).getAddress();
+        String ip = remote.getHostAddress();
+        boolean viaLink = false;
+        if (remote.isLoopbackAddress()) {
+            // cloudflared connects from this phone; the visitor's own address is in CF-Connecting-IP
+            String fwd = h.get("cf-connecting-ip");
+            viaLink = true;
+            ip = fwd != null && fwd.length() <= 45 && fwd.matches("[0-9a-fA-F:.]+") ? fwd : "Public link";
+        }
         if (l.blocked.contains(ip)) {
             reply(out, 403, "", "");
             return;
@@ -637,7 +671,7 @@ public class ShareService extends Service {
             return;
         }
         String authz = h.get("authorization");
-        String challenge = "WWW-Authenticate: Basic realm=\"Handova\"\r\nX-FileBridge: " + ascii(Build.MODEL) + "\r\nX-FileBridge-Share: "
+        String challenge = "WWW-Authenticate: Basic realm=\"Handova\"\r\nX-Handova: " + ascii(Build.MODEL) + "\r\nX-Handova-Share: "
                 + ascii(l.name) + "\r\n";
         if (authz == null || authz.isEmpty()) {
             reply(out, 401, "", challenge);
@@ -655,6 +689,7 @@ public class ShareService extends Service {
             else c = l.clients.get(ip);
         }
         c.last = System.currentTimeMillis();
+        if (viaLink) c.viaLink = true;
         String query = "";
         int q = target.indexOf('?');
         if (q >= 0) {

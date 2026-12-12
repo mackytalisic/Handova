@@ -59,9 +59,9 @@ begin
   begin
     { helper copy used when the install folder is read-only }
     DelTree(ExpandConstant('{localappdata}\Handova'), True, True, True);
-    { settings keep their historical FileBridge folder name; ask before deleting, default No }
+    { settings are stored in the Handova folder; ask before deleting, default No }
     if not UninstallSilent then
       if MsgBox('Also delete your Handova settings and history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-        DelTree(ExpandConstant('{userappdata}\FileBridge'), True, True, True);
+        DelTree(ExpandConstant('{userappdata}\Handova'), True, True, True);
   end;
 end;

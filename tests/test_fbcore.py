@@ -11,7 +11,7 @@ d = fc.parse_payload("https://quiet-river.trycloudflare.com 123456")
 check("parse: https link + pin word", d == {"host": "quiet-river.trycloudflare.com", "port": 443, "pin": "123456", "name": "quiet-river.trycloudflare.com", "scheme": "https"}, str(d))
 d = fc.parse_payload("https://x.trycloudflare.com/?pin=999&name=Bob%20PC")
 check("parse: https link with ?pin & name (QR form)", d and d["pin"] == "999" and d["name"] == "Bob PC" and d["scheme"] == "https", str(d))
-check("parse: old formats unchanged", fc.parse_payload("1.2.3.4:8765 111")["port"] == 8765 and fc.parse_payload("filebridge://1.2.3.4:9000?pin=5")["pin"] == "5")
+check("parse: Handova formats", fc.parse_payload("1.2.3.4:8765 111")["port"] == 8765 and fc.parse_payload("handova://1.2.3.4:9000?pin=5")["pin"] == "5")
 check("parse: garbage -> None", fc.parse_payload("hello") is None and fc.parse_payload("https://") is None)
 s = {"host": "a.trycloudflare.com", "port": 443, "scheme": "https"}
 check("source_url / addr for https", fc.source_url(s) == "https://a.trycloudflare.com:443" and fc.source_addr(s) == "https://a.trycloudflare.com")

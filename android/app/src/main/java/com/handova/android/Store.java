@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -26,28 +26,60 @@ final class Store {
     static final int DEFAULT_PORT = 8765;
 
     static SharedPreferences prefs(Context c) {
-        return c.getApplicationContext().getSharedPreferences("filebridge", 0);
+        return c.getApplicationContext().getSharedPreferences("handova", 0);
     }
 
     // ------------------------------------------------------------------ senders (Receive)
     static class Sender {
         String name = "", host = "", port = "8765", pin = "";
+        /** "http" for an ip:port sender on the local network, "https" for a public link (Cloudflare). */
+        String scheme = "http";
 
         Sender() {}
 
         Sender(String name, String host, String port, String pin) {
+            this(name, host, port, pin, "http");
+        }
+
+        Sender(String name, String host, String port, String pin, String scheme) {
             this.name = name == null || name.trim().isEmpty() ? host : name.trim();
             this.host = host;
-            this.port = port == null || port.isEmpty() ? Integer.toString(DEFAULT_PORT) : port;
+            this.scheme = "https".equalsIgnoreCase(scheme) ? "https" : "http";
+            this.port = port == null || port.isEmpty() ? (secure() ? "443" : Integer.toString(DEFAULT_PORT)) : port;
             this.pin = pin;
         }
 
+        boolean secure() {
+            return "https".equals(scheme);
+        }
+
+        int portNumber() {
+            try {
+                return Integer.parseInt(port.trim());
+            } catch (Exception e) {
+                return secure() ? 443 : DEFAULT_PORT;
+            }
+        }
+
+        /** How the sender is typed and shown: ip:port, or the https link for a public link. */
         String address() {
+            if (secure()) return "https://" + host + (portNumber() == 443 ? "" : ":" + portNumber());
             return host + ":" + port;
         }
 
+        /** Base URL without a trailing slash, e.g. http://192.168.1.5:8765 or https://name.trycloudflare.com */
+        String baseUrl() {
+            return address().startsWith("http") ? address() : "http://" + address();
+        }
+
+        /** Value of the HTTP Host header. */
+        String hostHeader() {
+            boolean defaultPort = secure() ? portNumber() == 443 : portNumber() == 80;
+            return defaultPort ? host : host + ":" + portNumber();
+        }
+
         boolean same(Sender o) {
-            return host.equalsIgnoreCase(o.host) && port.equals(o.port);
+            return host.equalsIgnoreCase(o.host) && portNumber() == o.portNumber() && secure() == o.secure();
         }
     }
 
@@ -59,7 +91,9 @@ final class Store {
                 JSONObject o = a.getJSONObject(i);
                 String host = o.optString("host");
                 if (host.isEmpty()) continue;
-                out.add(new Sender(o.optString("name"), host, o.optString("port", "8765"), o.optString("pin")));
+                String scheme = o.optString("scheme", "http");
+                out.add(new Sender(o.optString("name"), host, o.optString("port", "https".equals(scheme) ? "443" : "8765"),
+                        o.optString("pin"), scheme));
             }
         } catch (Exception ignored) {
         }
@@ -70,7 +104,8 @@ final class Store {
         try {
             JSONArray a = new JSONArray();
             for (Sender s : list) {
-                a.put(new JSONObject().put("name", s.name).put("host", s.host).put("port", s.port).put("pin", s.pin));
+                a.put(new JSONObject().put("name", s.name).put("host", s.host).put("port", s.port).put("pin", s.pin)
+                        .put("scheme", s.scheme));
             }
             prefs(c).edit().putString("senders", a.toString()).apply();
         } catch (Exception ignored) {
@@ -92,6 +127,8 @@ final class Store {
 
     static class Share {
         String id, name, pin, port;
+        /** Also make a free public https link (Cloudflare) when sharing starts. */
+        boolean publicLink;
         final ArrayList<Item> items = new ArrayList<>();
 
         Share(String id, String name, String pin, String port) {
@@ -136,6 +173,7 @@ final class Store {
                             s.items.add(new Item(Uri.parse(it.getString("uri")), it.optString("name", "item"), it.optBoolean("dir")));
                         }
                     }
+                    s.publicLink = o.optBoolean("publicLink", false);
                     out.add(s);
                 }
             } else if (p.contains("phone_shares")) {                      // migrate the first app version
@@ -176,7 +214,8 @@ final class Store {
                 for (Item i : s.items) {
                     items.put(new JSONObject().put("uri", i.uri.toString()).put("name", i.name).put("dir", i.dir));
                 }
-                a.put(new JSONObject().put("id", s.id).put("name", s.name).put("pin", s.pin).put("port", s.port).put("items", items));
+                a.put(new JSONObject().put("id", s.id).put("name", s.name).put("pin", s.pin).put("port", s.port)
+                        .put("publicLink", s.publicLink).put("items", items));
             }
             prefs(c).edit().putString("shares2", a.toString()).apply();
         } catch (Exception ignored) {

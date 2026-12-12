@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.content.Intent;
 import android.database.Cursor;
@@ -165,11 +165,12 @@ final class ReceivePage {
         chips = Ui.horizontal(a);
         hs.addView(chips);
         card.addView(hs, Ui.margins(Ui.lp(-1, -2), a, 0, 12, 0, 0));
-        emptySenders = (LinearLayout) Ui.emptyState(a, R.drawable.ic_download, "No senders yet", "Add one with its address and PIN, or scan its QR code.");
+        emptySenders = (LinearLayout) Ui.emptyState(a, R.drawable.ic_download, "No senders yet", "Add one with its address (or https link) and PIN, or scan its QR code.");
         card.addView(emptySenders);
 
         LinearLayout acts = Ui.horizontal(a);
         acts.addView(Ui.button(a, "Scan QR", R.drawable.ic_scan, Ui.GHOST, v -> a.scan(this::scanned)), Ui.weight(1));
+        acts.addView(Ui.button(a, "Photo", R.drawable.ic_qr, Ui.GHOST, v -> a.pickQrPhoto(this::scanned)), Ui.margins(Ui.weight(1), a, 8, 0, 0, 0));
         acts.addView(Ui.button(a, "Nearby", R.drawable.ic_nearby, Ui.GHOST, v -> nearby()), Ui.margins(Ui.weight(1), a, 8, 0, 0, 0));
         editBtn = Ui.iconButton(a, R.drawable.ic_edit, Ui.TEXT, v -> editSender());
         refreshBtn = Ui.iconButton(a, R.drawable.ic_refresh, Ui.TEXT, v -> {
@@ -425,7 +426,7 @@ final class ReceivePage {
             }
         });
         io.execute(() -> {
-            final Net.Route r = Net.route(s.host);
+            final Net.Route r = Net.route(s);
             ui.post(() -> {
                 if (g != gen) return;
                 routeText.setVisibility(View.VISIBLE);

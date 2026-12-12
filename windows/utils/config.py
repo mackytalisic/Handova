@@ -2,7 +2,7 @@
 import json
 import os
 
-CONFIG_DIR_NAME = "FileBridge"  # Preserve the established per-user settings directory.
+CONFIG_DIR_NAME = "Handova"
 
 def config_dir():
     path = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), CONFIG_DIR_NAME)

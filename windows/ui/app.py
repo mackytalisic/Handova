@@ -244,7 +244,7 @@ class App(ctk.CTk):
 
     def _queue_firewall_cleanup(self, ports):
         for port in sorted(ports):
-            # Adopt legacy FileBridge-PORT rules so earlier app versions are
+            # Adopt Handova-PORT rules so earlier app sessions are
             # cleaned up too and any failed removal remains scheduled for retry.
             self._record_firewall_port(port, True)
             self.release_firewall_port(port)
@@ -373,6 +373,16 @@ class App(ctk.CTk):
                 self.tray.stop()
             except Exception:
                 pass
+        # Last-resort safety net: sender.shutdown() already asked every running share's public link to
+        # stop, but if one was still mid-start (downloading cloudflared, waiting for its URL...) when the
+        # window closed, reap it here too instead of leaving cloudflared.exe / the ssh tunnel running
+        # after Handova itself has exited.
+        try:
+            from ..core import netsetup
+            netsetup.QuickTunnel.reap_orphans()
+            netsetup.SshTunnel.reap_orphans()
+        except Exception:
+            pass
         self.destroy()
 
 

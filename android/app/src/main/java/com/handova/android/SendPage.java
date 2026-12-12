@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.content.Intent;
 import android.database.Cursor;
@@ -13,6 +13,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -51,6 +52,11 @@ final class SendPage {
     private TextView summary, selectAllBtn, removeBtn, clearBtn, moreBtn, addressText, addressSub, liveText, liveSub, devStats, devEvent;
     private TextView filesBtn, folderBtn, startBtn, stopBtn, runningBanner;
     private EditText nameField, portField, pinField;
+    private Switch linkSwitch;
+    private LinearLayout linkCard;
+    private TextView linkState, linkUrl, linkSub;
+    private View linkButtons;
+    private boolean loadingSwitch;
     private View addressBox, pinDice, deleteBtn, emptyItems, runningBannerBox, devEmpty;
 
     private static class Info {
@@ -195,6 +201,17 @@ final class SendPage {
         pp.addView(pinCol, Ui.margins(Ui.weight(1), a, 12, 0, 0, 0));
         connCard.addView(pp, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 16));
 
+        LinearLayout linkRow = Ui.horizontal(a);
+        LinearLayout linkCol = Ui.vertical(a);
+        linkCol.addView(Ui.text(a, "Public link (Cloudflare)", 14, Ui.TEXT, true));
+        linkCol.addView(Ui.text(a, "A free https link that works from any network. Anyone with the link still needs the PIN.", 12, Ui.MUTED, false),
+                Ui.margins(Ui.lp(-1, -2), a, 0, 3, 0, 0));
+        linkRow.addView(linkCol, Ui.weight(1));
+        linkSwitch = new Switch(a);
+        linkSwitch.setOnCheckedChangeListener((b, on) -> linkToggled(on));
+        linkRow.addView(linkSwitch, Ui.margins(Ui.lp(-2, -2), a, 12, 0, 0, 0));
+        connCard.addView(linkRow, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 16));
+
         startBtn = Ui.button(a, "Start sharing", R.drawable.ic_play, Ui.PRIMARY, v -> start());
         stopBtn = Ui.button(a, "Stop sharing", R.drawable.ic_stop, Ui.DANGER_KIND, v -> stopCurrent());
         connCard.addView(startBtn, Ui.lp(-1, -2));
@@ -221,6 +238,23 @@ final class SendPage {
         lb.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> showQr()), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
         liveCard.addView(lb);
         col.addView(liveCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
+
+        linkCard = Ui.card(a);
+        linkCard.addView(Ui.text(a, "Public link", 16, Ui.TEXT, true));
+        linkState = Ui.text(a, "", 12, Ui.MUTED, false);
+        linkState.setLineSpacing(0, 1.2f);
+        linkCard.addView(linkState, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 0));
+        linkUrl = Ui.text(a, "", 15, Ui.TEXT, true);
+        linkUrl.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
+        linkCard.addView(linkUrl, Ui.margins(Ui.lp(-1, -2), a, 0, 10, 0, 0));
+        linkSub = Ui.text(a, "", 12, Ui.MUTED, false);
+        linkCard.addView(linkSub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 12));
+        LinearLayout lbs = Ui.horizontal(a);
+        lbs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> copyLink()), Ui.weight(1));
+        lbs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> showLinkQr()), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
+        linkButtons = lbs;
+        linkCard.addView(lbs);
+        col.addView(linkCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
 
         // devices
         devCard = Ui.card(a);
@@ -253,7 +287,7 @@ final class SendPage {
         String[] c = addrChoice.get(s.id);
         ArrayList<Net.Addr> all = Net.localAddrs();
         if (c != null) {
-            boolean still = c[1].contains("Public");
+            boolean still = false;
             for (Net.Addr d : all) if (d.ip.equals(c[0])) still = true;
             if (still || ShareService.isRunning(s.id)) return c;
         }
@@ -297,6 +331,9 @@ final class SendPage {
         nameField.setText(s.name);
         portField.setText(s.port);
         pinField.setText(s.pin);
+        loadingSwitch = true;
+        linkSwitch.setChecked(s.publicLink);
+        loadingSwitch = false;
         selected.clear();
         expanded = false;
         starting = false;
@@ -677,6 +714,62 @@ final class SendPage {
                 () -> ShareService.stop(a, s.id));
     }
 
+    private void linkToggled(boolean on) {
+        if (loadingSwitch) return;
+        Store.Share s = share();
+        s.publicLink = on;
+        save();
+        if (on) {
+            String why = Tunnel.unavailableReason(a);
+            if (why != null) {
+                loadingSwitch = true;
+                linkSwitch.setChecked(false);
+                loadingSwitch = false;
+                s.publicLink = false;
+                save();
+                Ui.info(a, "Public link not available", why);
+                return;
+            }
+        }
+        if (ShareService.isRunning(s.id)) {
+            if (on) ShareService.startLink(a, s.id);
+            else ShareService.stopLink(s.id);
+            refreshState();
+        }
+    }
+
+    private void copyLink() {
+        ShareService.Live l = ShareService.LIVE.get(share().id);
+        if (l != null && l.tunnel != null && !l.tunnel.url().isEmpty()) Dialogs.copy(a, "Handova", l.tunnel.url());
+    }
+
+    private void showLinkQr() {
+        ShareService.Live l = ShareService.LIVE.get(share().id);
+        if (l != null && l.tunnel != null && !l.tunnel.url().isEmpty()) Dialogs.showLinkQr(a, l.tunnel.url(), l.pin, l.name);
+    }
+
+    private void renderLink(ShareService.Live l) {
+        Tunnel t = l == null ? null : l.tunnel;
+        boolean show = l != null && (t != null || share().publicLink);
+        linkCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        if (t == null) {
+            linkState.setText("Not created yet");
+            linkState.setTextColor(Ui.MUTED);
+            linkUrl.setText("");
+            linkSub.setText("");
+            linkButtons.setVisibility(View.GONE);
+            return;
+        }
+        int st = t.state();
+        linkState.setText(st == Tunnel.FAILED ? t.detail() + "\nTurn the switch off and on to try again." : t.detail());
+        linkState.setTextColor(st == Tunnel.ON ? Ui.OK : st == Tunnel.FAILED ? Ui.BAD : Ui.MUTED);
+        linkUrl.setText(t.url());
+        boolean ready = st == Tunnel.ON && !t.url().isEmpty();
+        linkSub.setText(ready ? "PIN  " + l.pin + "\nIt can take a few seconds before the link opens on the other device." : "");
+        linkButtons.setVisibility(ready ? View.VISIBLE : View.GONE);
+    }
+
     private void copyInfo() {
         ShareService.Live l = ShareService.LIVE.get(share().id);
         if (l != null) Dialogs.copy(a, "Handova", l.host + ":" + l.port + " " + l.pin);
@@ -714,6 +807,7 @@ final class SendPage {
         stopBtn.setVisibility(running ? View.VISIBLE : View.GONE);
         startBtn.setText(starting ? "Starting…" : "Start sharing");
         Ui.enable(startBtn, !starting);
+        renderLink(l);
 
         String[] c = running ? new String[]{l.host, l.via == null ? "" : l.via} : addr();
         addressText.setText(c == null ? "No network found" : c[0]);
@@ -775,7 +869,7 @@ final class SendPage {
             row.setPadding(Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12));
             row.setBackground(Ui.ripple(a, Ui.CARD2, 12, Ui.LINE));
             LinearLayout top = Ui.horizontal(a);
-            top.addView(Ui.oneLine(a, c.ip, 15, Ui.TEXT, true), Ui.weight(1));
+            top.addView(Ui.oneLine(a, c.viaLink ? c.ip + "  · public link" : c.ip, 15, Ui.TEXT, true), Ui.weight(1));
             top.addView(Ui.pill(a, status, color));
             row.addView(top);
             if (!act.isEmpty()) {

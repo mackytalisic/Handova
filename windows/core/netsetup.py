@@ -608,13 +608,13 @@ def check_reachable(ip, port, timeout=8):
         return None, f"Could not run an outside test ({outside_err}). Try opening the address from another network."
 
 
-def verify_url(url, tries=8, wait=2.5):
+def verify_url(url, tries=8, wait=2.5, timeout=8):
     """Does the public tunnel link answer? Any HTTP reply (even 401 'PIN required') means yes.
     -> (True|False, detail)"""
     last = ""
     for i in range(tries):
         try:
-            _http(url, headers={"User-Agent": "Handova"}, timeout=8)
+            _http(url, headers={"User-Agent": "Handova"}, timeout=timeout)
             return True, "The link answered."
         except urllib.error.HTTPError as e:
             if e.code < 500:                                # 401 = our PIN prompt = the tunnel works
@@ -927,8 +927,18 @@ class AutoSetup:
         self.tunnel = None
         self._lock = threading.RLock()                    # one action at a time (run / re-check / link)
         self._router_on, self._tunnel_mode = True, "auto"
+        # Tunnel start/stop can be triggered from several places at once (the checklist running in its own
+        # thread, the public-link switch, and the app closing). These guard against the races that used to
+        # leave an orphaned cloudflared.exe running, or a stale tunnel that "won't come back" after flipping
+        # the switch off then on quickly: _tunnel_lock protects self.tunnel itself, and every tunnel-start
+        # captures _tunnel_gen up front so it can tell, even mid-flight, whether a stop() superseded it.
+        self._tunnel_lock = threading.Lock()
+        self._tunnel_gen = 0
+        self._closed = threading.Event()                  # set by stop(): the share is tearing down for good
 
     def _live(self):
+        if self._closed.is_set():
+            return False
         f = self.h.get("is_live")
         return f() if f else True
 
@@ -998,7 +1008,13 @@ class AutoSetup:
                 self._chg()
 
     def stop_tunnel(self):
-        t, self.tunnel = self.tunnel, None
+        """The 'Stop public link' button/switch. Deliberately does NOT wait on the big checklist lock: a
+        tunnel that is still being created (download in progress, waiting for its URL...) must die right
+        away, not whenever that in-flight attempt happens to finish -- otherwise flipping the switch off
+        then back on quickly lags, and the new link can fail to come up at all."""
+        with self._tunnel_lock:
+            self._tunnel_gen += 1                           # supersede any start already in flight
+            t, self.tunnel = self.tunnel, None
         self._tunnel_mode = "off"                            # a re-check must not bring back a link that was stopped
         self.r.tunnel_url = None
         if t:
@@ -1011,7 +1027,10 @@ class AutoSetup:
         """Call regularly from the UI. True when the link died and the report changed."""
         t = self.tunnel
         if t and not t.alive() and self.r.tunnel_url:
-            self.tunnel, self.r.tunnel_url = None, None
+            with self._tunnel_lock:
+                if self.tunnel is t:
+                    self.tunnel = None
+            self.r.tunnel_url = None
             self._step("tunnel", FAIL, "The public link stopped.", "\n".join(t.tail[-6:]),
                        "Click “Create public link” to get a new one (the address changes each time).")
             return True
@@ -1019,7 +1038,10 @@ class AutoSetup:
 
     def stop(self):
         """Tear everything down. True when the router confirmed the port forward is gone."""
-        t, self.tunnel = self.tunnel, None
+        self._closed.set()
+        with self._tunnel_lock:
+            self._tunnel_gen += 1                           # supersede any start already in flight
+            t, self.tunnel = self.tunnel, None
         self.r.tunnel_url = None
         if t:
             t.stop()
@@ -1143,10 +1165,26 @@ class AutoSetup:
         f = self.h.get("tunnel_provider")
         return "ssh" if (f() if f else "cloudflare") == "ssh" else "cloudflare"
 
+    def _spawn_tunnel(self, cls, port, gen):
+        """Create the helper process and publish it to self.tunnel immediately -- even before it has produced
+        a URL -- so a concurrent stop_tunnel()/stop() can terminate it right away instead of leaving it to run
+        on as an orphan. If a stop already happened (gen is stale) the freshly spawned process is killed before
+        it even starts, instead of being left running unreferenced."""
+        t = cls(port)
+        with self._tunnel_lock:
+            stale = gen != self._tunnel_gen
+            if not stale:
+                self.tunnel = t
+        if stale:
+            t.stop()
+            raise TunnelError("Stopped.")
+        return t
+
     def _start_tunnel(self):
         """Start the preferred public-link helper. Cloudflare (downloaded once) is the default; if it cannot be
         downloaded or does not produce a link, fall back to the SSH client already on the PC. "ssh" never downloads anything."""
         port = self.r.port
+        gen = self._tunnel_gen
 
         def prog(done, total):
             self._step("tunnel", RUN, "Downloading the tunnel helper (one time)… "
@@ -1156,18 +1194,18 @@ class AutoSetup:
             self._step("tunnel", RUN, s)
 
         if self._provider() == "ssh":
-            t = SshTunnel(port)
+            t = self._spawn_tunnel(SshTunnel, port, gen)
             t.start(status=status)
             return t
-        t = QuickTunnel(port)
+        t = self._spawn_tunnel(QuickTunnel, port, gen)
         try:
             t.start(progress=Throttle(prog), status=status)
             return t
         except TunnelError as first:                      # download failed, rate limit (429), blocked, timeout ...
-            if not SshTunnel.find():
+            if not SshTunnel.find() or gen != self._tunnel_gen:
                 raise
             self._step("tunnel", RUN, "Cloudflare did not give a link. Trying SSH instead…")
-            t = SshTunnel(port)
+            t = self._spawn_tunnel(SshTunnel, port, gen)
             try:
                 t.start(status=status)
             except TunnelError as second:
@@ -1178,15 +1216,21 @@ class AutoSetup:
         r = self.r
         t = self.tunnel
         if t and t.alive() and t.url:                       # already up: just confirm it still answers
-            ok, d = verify_url(t.url, tries=2, wait=1)
+            # Generous on purpose: a share that is mid-transfer can be slow to answer this one health-check
+            # request even though the tunnel itself is fine, and a spurious "did not answer" here used to
+            # flip a perfectly good public link to a warning for no reason.
+            ok, d = verify_url(t.url, tries=3, wait=2, timeout=15)
             return self._tunnel_result(t.url, ok, d)
         if r.steps["server"].state == FAIL:
             return self._step("tunnel", FAIL, "The share itself isn't running, so there is nothing to link to.", "",
                               "Fix the share server first.")
         self._step("tunnel", RUN, "Preparing the public link…")
+        gen = self._tunnel_gen
         try:
             t = self._start_tunnel()
         except TunnelError as e:
+            if gen != self._tunnel_gen:                      # stopped while we were connecting: say nothing alarming
+                return self._step("tunnel", SKIP, "Stopped.")
             msg = str(e)
             return self._step("tunnel", FAIL, msg.splitlines()[0][:150], msg,
                               "Check your internet connection and any antivirus or firewall, then click Create public "
@@ -1194,9 +1238,20 @@ class AutoSetup:
         setter = self.h.get("set_visitor_header")
         if setter:
             setter(t.visitor_header)                         # tell the share which header to trust for visitor IPs
-        self.tunnel, r.tunnel_url = t, t.url
+        with self._tunnel_lock:
+            stale = gen != self._tunnel_gen
+            if not stale:
+                self.tunnel = t
+        if stale:                                            # stopped right as the link came up: shut it down quietly
+            t.stop()
+            return self._step("tunnel", SKIP, "Stopped.")
+        r.tunnel_url = t.url
         self._step("tunnel", RUN, "Link created. Checking that it answers…")
         ok, d = verify_url(t.url)
+        if gen != self._tunnel_gen:
+            t.stop()
+            r.tunnel_url = None
+            return self._step("tunnel", SKIP, "Stopped.")
         self._tunnel_result(t.url, ok, d)
 
     def _tunnel_result(self, url, ok, detail):

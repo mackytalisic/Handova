@@ -18,7 +18,7 @@ Scope: Android only. The Windows app was not changed.
 - **How the link works on Android**: cloudflared (arm64, version 2026.11.1) is packaged as `libcloudflared.so`. Android has no `resolv.conf`, so `Tunnel.java` forwards the create-link request (`--quick-service`) and looks up the Cloudflare edge addresses (`--edge`) with Android's resolver. The link is "On" once cloudflared logs "Registered tunnel connection".
 
 ### Changed files
-- New: `android/app/src/main/java/com/filebridge/android/Tunnel.java`, `SwipePager.java`
+- New: `android/app/src/main/java/com/handova/android/Tunnel.java`, `SwipePager.java`
 - Edited: `Store.java`, `Net.java`, `ShareService.java`, `SendPage.java`, `ReceivePage.java`, `Dialogs.java`, `MainActivity.java`
 - Build: `android/app/build.gradle` (downloads cloudflared, SHA-256 check, packages it for arm64, legacy native-lib packaging), `AndroidManifest.xml` (`extractNativeLibs`), `android/build-apk.ps1`, `build.py`
 - Docs: `README-ANDROID.md`, this file

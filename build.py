@@ -1,9 +1,11 @@
 """
 Handova build script  ->  dist/Handova.zip (portable) and dist/Handova-Setup.exe (installer)
 
+dufs is tiny (about 2 MB) and Windows outputs bundle it automatically now, so there is nothing to
+install separately on first run.
+
   python build.py                 open clickable options (ZIP only by default)
-  python build.py --bundle        bundle dufs with Windows outputs (not the APK)
-  python build.py --no-bundle     omit dufs from Windows outputs (not the APK)
+  python build.py --no-bundle     omit dufs from Windows outputs anyway (not the APK)
   python build.py --dufs PATH   use this dufs.exe in Windows outputs
   python build.py --package-only ZIP an existing dist/Handova folder
   python build.py --dist-dir dist-next build into a different output folder
@@ -74,16 +76,16 @@ def remove_legacy_qrscan(app_dir):
         os.remove(old_scanner)
 
 
-def choose_build_options(default_bundle=False):
-    """Show clickable build choices. Portable ZIP is selected by default."""
+def choose_build_options():
+    """Show clickable build choices. Portable ZIP is selected by default.
+    dufs is tiny, so Windows outputs always bundle it -- there is no checkbox for that any more."""
     root = tk.Tk()
     root.title("Build Handova")
     root.resizable(False, False)
-    root.geometry("410x310")
+    root.geometry("410x270")
     include_zip = tk.BooleanVar(value=True)
     include_installer = tk.BooleanVar(value=False)
     include_apk = tk.BooleanVar(value=False)
-    bundle_dufs = tk.BooleanVar(value=default_bundle)
     result = {"cancelled": True}
 
     frame = ttk.Frame(root, padding=18)
@@ -94,19 +96,8 @@ def choose_build_options(default_bundle=False):
     ttk.Checkbutton(frame, text="Windows installer (.exe)", variable=include_installer).pack(anchor="w", pady=3)
     ttk.Checkbutton(frame, text="Android app (.apk)", variable=include_apk).pack(anchor="w", pady=3)
     ttk.Separator(frame).pack(fill="x", pady=10)
-    bundle_check = ttk.Checkbutton(frame, text="Bundle dufs with Windows ZIP/installer",
-                                   variable=bundle_dufs)
-    bundle_check.pack(anchor="w", pady=3)
-
-    def update_bundle_state(*_):
-        has_windows_output = include_zip.get() or include_installer.get()
-        bundle_check.configure(state="normal" if has_windows_output else "disabled")
-        if not has_windows_output:
-            bundle_dufs.set(False)
-
-    include_zip.trace_add("write", update_bundle_state)
-    include_installer.trace_add("write", update_bundle_state)
-    update_bundle_state()
+    ttk.Label(frame, text="dufs (about 2 MB) is always bundled with Windows outputs.",
+             foreground="#555").pack(anchor="w")
 
     buttons = ttk.Frame(frame)
     buttons.pack(fill="x", side="bottom", pady=(15, 0))
@@ -116,8 +107,7 @@ def choose_build_options(default_bundle=False):
             messagebox.showinfo("Choose an output", "Select at least one build output.", parent=root)
             return
         result.update(cancelled=False, include_zip=include_zip.get(),
-                      include_installer=include_installer.get(), include_apk=include_apk.get(),
-                      bundle=bundle_dufs.get())
+                      include_installer=include_installer.get(), include_apk=include_apk.get())
         root.destroy()
 
     ttk.Button(buttons, text="Cancel", command=root.destroy).pack(side="right")
@@ -252,7 +242,7 @@ def build_android_apk(dry_run=False):
     script = os.path.join(HERE, "android", "build-apk.ps1")
     if not os.path.isfile(script):
         sys.exit("Android build script not found: " + script)
-    cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]
+    cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-DistDir", APP_DIST]
     target = os.path.join(APP_DIST, "Handova-android-release.apk")
     print("\nAndroid APK build ->", target)
     if dry_run:
@@ -265,8 +255,8 @@ def main():
     global APP_DIST
     ap = argparse.ArgumentParser(description="Build Handova")
     g = ap.add_mutually_exclusive_group()
-    g.add_argument("--bundle", action="store_true")
-    g.add_argument("--no-bundle", action="store_true")
+    g.add_argument("--bundle", action="store_true", help="bundle dufs with Windows outputs (the default now)")
+    g.add_argument("--no-bundle", action="store_true", help="omit dufs from Windows outputs")
     ap.add_argument("--dufs", help="path to dufs executable to bundle")
     ap.add_argument("--skip-install", action="store_true", help="don't pip install requirements")
     ap.add_argument("--package-only", action="store_true", help="ZIP the existing onedir build without rebuilding")
@@ -294,20 +284,17 @@ def main():
         no_windows_outputs_requested = a.include_zip is None and a.include_installer is None
         a.include_zip = (not a.include_apk) if no_windows_outputs_requested else (True if a.include_zip is None else a.include_zip)
         a.include_installer = False if a.include_installer is None else a.include_installer
-        a.bundle = bool(a.bundle)
     elif a.include_apk and a.include_zip is None and a.include_installer is None:
         a.include_zip = False
         a.include_installer = False
     elif a.include_zip is None and a.include_installer is None:
-        options = choose_build_options(default_bundle=bool(a.bundle))
+        options = choose_build_options()
         if options is None:
             print("Build cancelled.")
             return
         a.include_zip = options["include_zip"]
         a.include_installer = options["include_installer"]
         a.include_apk = options["include_apk"]
-        if not a.bundle and not a.no_bundle:
-            a.bundle = options["bundle"]
     else:
         a.include_zip = True if a.include_zip is None else a.include_zip
         a.include_installer = False if a.include_installer is None else a.include_installer
@@ -337,7 +324,7 @@ def main():
             print("Installer ->", installer)
         return
 
-    bundle = True if a.bundle else False
+    bundle = not a.no_bundle                              # dufs is tiny, so Windows outputs bundle it by default
 
     rc = None
     if bundle and (a.include_zip or a.include_installer):
@@ -411,7 +398,7 @@ def main():
         except OSError:
             print("Close the old dist\\Handova.exe to remove that obsolete one-file build.")
     print("\nDone ->", os.path.join(app_dir, "Handova" + (".exe" if WIN else "")))
-    print("dufs:", "included in the app folder" if rc else "NOT bundled (installed separately or set in Settings)")
+    print("dufs:", "included in the app folder" if rc else "NOT bundled (--no-bundle was used; install dufs separately)")
     zip_path = make_portable_zip(app_dir)
     installer = make_windows_installer(app_dir, a.version) if a.include_installer else None
     if a.include_zip:

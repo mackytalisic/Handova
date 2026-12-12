@@ -1,4 +1,4 @@
-package com.filebridge.android;
+package com.handova.android;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -27,11 +27,11 @@ import java.util.function.Consumer;
 
 /** App shell: header, the three screens (Send, Receive, History) and a bottom navigation bar. */
 public class MainActivity extends Activity {
-    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_DEST = 13, REQ_NOTIFY = 14;
+    static final int REQ_FILES = 11, REQ_FOLDER = 12, REQ_DEST = 13, REQ_NOTIFY = 14, REQ_PHOTO = 15;
     static final int PAGE_SEND = 0, PAGE_RECEIVE = 1, PAGE_HISTORY = 2;
 
     private LinearLayout root, header, nav;
-    private FrameLayout content;
+    private SwipePager content;
     private final View[] navItems = new View[3];
     private final ImageView[] navIcons = new ImageView[3];
     private final TextView[] navLabels = new TextView[3];
@@ -90,7 +90,23 @@ public class MainActivity extends Activity {
         header.addView(badge);
         root.addView(header, Ui.lp(-1, -2));
 
-        content = new FrameLayout(this);
+        content = new SwipePager(this, new SwipePager.Host() {
+            @Override public int current() {
+                return Math.max(page, 0);
+            }
+
+            @Override public int count() {
+                return 3;
+            }
+
+            @Override public View page(int i) {
+                return i == PAGE_SEND ? send.view() : i == PAGE_RECEIVE ? receive.view() : history.view();
+            }
+
+            @Override public void go(int i) {
+                show(i);
+            }
+        });
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         nav = Ui.horizontal(this);
@@ -153,6 +169,9 @@ public class MainActivity extends Activity {
         else if (page == PAGE_RECEIVE) receive.onHide();
         else if (page == PAGE_HISTORY) history.onHide();
         page = p;
+        send.view().setTranslationX(0);
+        receive.view().setTranslationX(0);
+        history.view().setTranslationX(0);
         send.view().setVisibility(p == PAGE_SEND ? View.VISIBLE : View.GONE);
         receive.view().setVisibility(p == PAGE_RECEIVE ? View.VISIBLE : View.GONE);
         history.view().setVisibility(p == PAGE_HISTORY ? View.VISIBLE : View.GONE);
@@ -198,6 +217,35 @@ public class MainActivity extends Activity {
                 .setBeepEnabled(false).setOrientationLocked(true).initiateScan();
     }
 
+    private Consumer<String> photoCallback;
+
+    /** Lets the person pick a picture (photo or screenshot) of a share QR code and reads the code out of it. */
+    void pickQrPhoto(Consumer<String> cb) {
+        photoCallback = cb;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_PHOTO);
+    }
+
+    private void readPhoto(final Uri uri) {
+        final Consumer<String> cb = photoCallback;
+        photoCallback = null;
+        Ui.toast(this, "Reading the QR code…");
+        new Thread(() -> {
+            String text = null;
+            String error = null;
+            try {
+                text = Net.decodeQr(this, uri);
+            } catch (Exception e) {
+                error = Net.friendly(e);
+            }
+            final String t = text, err = error;
+            runOnUiThread(() -> {
+                if (t != null && cb != null) cb.accept(t);
+                else Ui.toast(this, err != null ? err : "No QR code found in that picture");
+            });
+        }, "fb-qr-photo").start();
+    }
+
     /** Android 13+ asks before showing notifications; shares and downloads work either way, so continue regardless. */
     void withNotifications(Runnable then) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -227,7 +275,9 @@ public class MainActivity extends Activity {
             return;
         }
         if (result != RESULT_OK || data == null) return;
-        if (request == REQ_FILES) {
+        if (request == REQ_PHOTO) {
+            if (data.getData() != null) readPhoto(data.getData());
+        } else if (request == REQ_FILES) {
             send.onFilesPicked(data);
         } else if (request == REQ_FOLDER) {
             if (data.getData() != null) send.onFolderPicked(data.getData());
