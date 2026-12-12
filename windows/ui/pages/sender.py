@@ -5,13 +5,11 @@ from ...core import netsetup
 
 from .. import state
 from ..common import *
+from ..anim import alive, fade, flash_copied
 from ..dialogs import NetworkGuideDialog, QRShowDialog, ShareOptionsDialog, SharingDetailsDialog
 from ..state import HIST
 from ..status_panel import StatusPanel
-from ..widgets import ProgressPanel
-from ...core.transfer import UPnPPortMapping, public_ip
-
-MODES = {"auto": (True, "auto"), "direct": (True, "off"), "link": (False, "always"), "local": (False, "off")}
+from ..widgets import Badge, KIND_NOTE, ProgressPanel, kind_name
 
 # ---------------------------------------------------------------- sender page
 class ShareCfg:
@@ -23,12 +21,14 @@ class ShareCfg:
         self.live = None                    # fb_core.Share while it is running
         self.starting = False
         self.stop_flag = False
-        self.host, self.via = "", ""        # address it was started on (for the live banner / QR)
+        self.host = ""                      # the main address it was started on (for Copy / QR)
+        self.addrs = []                     # one dict per local address: ip, kind, on (listening now), err
         self.seen_version = 0
         self.event_text = " "
         self.report = None                  # netsetup.Report: the live setup / status of this share
         self.setup = None                   # netsetup.AutoSetup: owns the router mapping + public link
         self.chosen = ""                    # the address picked in "Your address" when it was started
+        self.want_link = False              # a public link was ticked in the start dialog
 
     def to_json(self):
         return {"name": self.name, "port": self.port, "pin": self.pin, "items": self.items}
@@ -39,6 +39,7 @@ class SenderPage(ctk.CTkFrame):
         super().__init__(app.body, fg_color="transparent")
         self.app = app
         self.sizes, self.names = {}, {}
+        self.ifaces = []                                    # this PC's network addresses [{ip, name, kind}]
         self.cfgs = []
         for d in load_json("shares.json", []):
             try:
@@ -106,12 +107,15 @@ class SenderPage(ctk.CTkFrame):
         r1 = ctk.CTkFrame(net, fg_color="transparent")
         r1.pack(fill="x", padx=16, pady=(0, 6))
         ctk.CTkLabel(r1, text="Your address", font=F(12), text_color=MUTED, width=90, anchor="w").pack(side="left")
-        self.ip = ctk.CTkComboBox(r1, values=["…"], width=290, height=34, fg_color=CARD2, border_color=LINE,
-                                  button_color=LINE, button_hover_color="#3a4252", dropdown_fg_color=CARD2, font=F(13))
+        self.ip = ctk.CTkComboBox(r1, values=["…"], width=170, height=34, fg_color=CARD2, border_color=LINE,
+                                  button_color=LINE, button_hover_color="#3a4252", dropdown_fg_color=CARD2,
+                                  font=ctk.CTkFont(family="Consolas", size=14), command=self._ip_changed)
         self.ip.pack(side="left")
-        button(r1, "↻ Detect", self.refresh_ips, "ghost", 84).pack(side="left", padx=6)
-        button(r1, "Public IP", self.get_public, "ghost", 84).pack(side="left")
-        button(r1, "?", lambda: NetworkGuideDialog(self.app), "flat", 34).pack(side="left", padx=6)
+        self.ip.bind("<KeyRelease>", lambda e: self._ip_changed())
+        self.ip_badge = Badge(r1, "other", bg=CARD)
+        self.ip_badge.pack(side="left", padx=10)
+        button(r1, "↻ Detect", self.refresh_ips, "ghost", 84).pack(side="left", padx=(0, 6))
+        button(r1, "?", lambda: NetworkGuideDialog(self.app), "flat", 34).pack(side="left")
         r2 = ctk.CTkFrame(net, fg_color="transparent")
         r2.pack(fill="x", padx=16, pady=(0, 14))
         ctk.CTkLabel(r2, text="Port", font=F(12), text_color=MUTED, width=90, anchor="w").pack(side="left")
@@ -120,7 +124,10 @@ class SenderPage(ctk.CTkFrame):
         ctk.CTkLabel(r2, text="PIN", font=F(12), text_color=MUTED, width=50, anchor="e").pack(side="left", padx=(16, 8))
         self.pin = entry(r2, width=110)
         self.pin.pack(side="left")
-        button(r2, "⟳", self.new_pin, "ghost", 36).pack(side="left", padx=6)
+        self.pin_new = button(r2, "⟳", self.new_pin, "ghost", 36)
+        self.pin_new.pack(side="left", padx=(6, 0))
+        self.pin_copy = button(r2, "⧉", self.copy_pin_field, "ghost", 36)
+        self.pin_copy.pack(side="left", padx=6)
         self.start_btn = button(r2, "▶  Start sharing", self.start, "primary", 160)
         self.start_btn.pack(side="right")
         self.stop_btn = button(r2, "■  Stop sharing", lambda: self.stop(None, True), "danger", 160)
@@ -274,9 +281,16 @@ class SenderPage(ctk.CTkFrame):
                 self._chip_btns[id(c)] = b
         for c in self.cfgs:
             sel, run = c is self.cfg, bool(c.live)
-            self._chip_btns[id(c)].configure(
-                text=f"{'●' if run else '○'}  {c.name[:16]}  ·  :{c.port}", fg_color=SEL if sel else CARD,
-                border_color=ACCENT if sel else LINE, text_color=OK if run else (TEXT if sel else MUTED))
+            b = self._chip_btns[id(c)]
+            border = ACCENT if sel else LINE
+            was = getattr(b, "_sel", None)
+            b._sel = sel
+            b.configure(text=f"{'●' if run else '○'}  {c.name[:16]}  ·  :{c.port}", fg_color=SEL if sel else CARD,
+                        text_color=OK if run else (TEXT if sel else MUTED))
+            if was is None or was == sel:
+                b.configure(border_color=border)
+            else:
+                fade(b, "border_color", b.cget("border_color"), border, 220)
 
     def _sync(self):
         """Make buttons / fields / banners match the state of the selected share."""
@@ -295,9 +309,22 @@ class SenderPage(ctk.CTkFrame):
             self.stop_btn.pack_forget()
             self.start_btn.pack(side="right")
             self.start_btn.configure(state="disabled" if c.starting else "normal",
-                                     text="Starting…" if c.starting else "▶  Start sharing")
+                                     text="Starting" if c.starting else "▶  Start sharing")
+            if c.starting:
+                self._dots(c, 0)
             self.status.pack_forget()
         self._refresh_chips()
+
+    def _dots(self, c, n):
+        """'Starting' · 'Starting.' · 'Starting..' … while the share comes up."""
+        if not (c.starting and c is self.cfg and alive(self.start_btn)):
+            c.dots_on = False
+            return
+        if n == 0 and getattr(c, "dots_on", False):                 # one loop per start is enough
+            return
+        c.dots_on = True
+        self.start_btn.configure(text="Starting" + "." * (n % 4))
+        self.after(280, lambda: self._dots(c, n + 1))
 
     # ---- items of the selected share
     def _refresh_list(self):
@@ -386,21 +413,25 @@ class SenderPage(ctk.CTkFrame):
     # ---- network fields
     def refresh_ips(self):
         def work():
-            v = local_ips()
+            v = network_interfaces()
             ui(self._set_ips, v)
         threading.Thread(target=work, daemon=True).start()
 
-    def _set_ips(self, v):
-        self.ip.configure(values=v)
-        if not self.cfg.live:
-            self.ip.set(v[0])
+    def _set_ips(self, ifs):
+        if not alive(self):
+            return
+        self.ifaces = ifs
+        ips = [d["ip"] for d in ifs] or ["127.0.0.1"]
+        self.ip.configure(values=ips)
+        if not self.cfg.live and self.ip.get() not in ips:      # keep the person's pick while it still exists
+            self.ip.set(ips[0])
+        self._ip_changed()
 
-    def get_public(self):
-        def work():
-            ip = public_ip()
-            ui(lambda: self.ip.set(f"{ip}  (Public — needs port forward)") if ip else
-               show_error(self.app, "Could not get your public IP (offline?).", kind="warning"))
-        threading.Thread(target=work, daemon=True).start()
+    def _ip_changed(self, _value=None):
+        """The address box holds only the IP; what kind of connection it is (LAN cable, Wi-Fi …) is the badge beside it."""
+        ip = self.ip.get().strip()
+        d = next((d for d in getattr(self, "ifaces", []) if d["ip"] == ip), None)
+        self.ip_badge.set_kind(d["kind"] if d else "custom", kind_name(d["kind"]) if d else "Custom")
 
     def new_pin(self):
         if self.cfg.live:
@@ -410,12 +441,15 @@ class SenderPage(ctk.CTkFrame):
         self._commit()
 
     def host(self):
-        return self.ip.get().split()[0]
+        return self.ip.get().strip()
 
-    def _addr(self):
-        self._commit()
-        c = self.cfg
-        return (c.host if c.live else self.host()), c.port, c.pin
+    def copy_pin_field(self):
+        copy_text(self, self.pin.get().strip() or self.cfg.pin)
+        flash_copied(self.pin_copy, "✓")
+
+    def copy_pin(self, c):
+        copy_text(self, c.pin)
+        self._note(c, "Copied the PIN")
 
     def copy_address(self, c, a):
         if a["key"] == "link":
@@ -447,6 +481,7 @@ class SenderPage(ctk.CTkFrame):
         c.event_text = f"{time.strftime('%H:%M:%S')}   {text}"
         if c is self.cfg:
             self.event.configure(text=c.event_text)
+            fade(self.event, "text_color", TEXT, MUTED, 1200)
 
     # ---- run
     def start(self):
@@ -465,34 +500,37 @@ class SenderPage(ctk.CTkFrame):
             return show_error(self.app, "None of this share's files or folders exist any more.")
         if len(items) < len(c.items):
             messagebox.showwarning(APP_NAME, f"{len(c.items) - len(items)} missing item(s) will not be shared.")
-        saved = self.app.settings.get("share_mode")
-        if saved in MODES and self.app.settings.get("share_ask") is False:
-            self._begin(c, items, saved, False)
-        else:
-            ShareOptionsDialog(self.app, c.name, c.port, lambda mode, remember: self._begin(c, items, mode, remember),
-                               default=saved if saved in MODES else "auto")
+        avail = [d["ip"] for d in self.ifaces]
+        saved = self.app.settings.get("share_binds") or {}
+        saved_ips = [i for i in saved.get("ips", []) if i in avail]
+        saved_link = bool(saved.get("link"))
+        if self.app.settings.get("share_ask") is False and (saved_ips or saved_link):
+            return self._begin(c, items, saved_ips, saved_link, False)
+        mine = self.host()
+        picked = {mine} if mine in avail else set(avail[:1])        # "Your address" is pre-ticked
+        ShareOptionsDialog(self.app, c.name, c.port, self.ifaces, picked, saved_link,
+                           lambda ips, link, remember: self._begin(c, items, ips, link, remember))
 
-    def _begin(self, c, items, mode, remember):
+    def _begin(self, c, items, ips, link, remember):
         if c.live or c.starting:
             return
-        self.app.settings["share_mode"] = mode
+        self.app.settings["share_binds"] = {"ips": ips, "link": link}
         if remember:
             self.app.settings["share_ask"] = False
         save_json("settings.json", self.app.settings)
-        c.mode = mode
+        c.want_link = link
         c.starting = True
         self._sync()
-        host = self.host()
-        parts = self.ip.get().split(None, 1)
-        via = f"  {parts[1]}" if len(parts) > 1 else ""
+        mine = self.host()
+        main = mine if mine in ips else (ips[0] if ips else "")
         share = Share(items, c.port, c.pin, on_event=lambda k, ip, c=c: ui(self._event, c, k, ip), dufs=state.DUFS,
                       on_transfer=lambda ip, name, done, total, c=c: self._transfer(c, ip, name, done, total),
                       name=c.name)
 
         def work():
             try:
-                share.start()
-                ui(self._started, c, share, host, via)
+                share.start(ips)
+                ui(self._started, c, share, ips, main)
             except Exception as e:
                 ui(self._start_failed, c, str(e))
         threading.Thread(target=work, daemon=True).start()
@@ -503,26 +541,30 @@ class SenderPage(ctk.CTkFrame):
         self._sync()
         show_error(self.app, f"“{c.name}” could not start.", details=msg)
 
-    def _started(self, c, share, host, via):
+    def _started(self, c, share, ips, main):
         c.live, c.starting, c.stop_flag = share, False, False
-        c.host, c.via = host, via
-        c.chosen = host if host and host != "…" else ""
+        c.host = c.chosen = main
         c.seen_version = share.watcher.version if share.watcher else 0
+        errs = share.proxy.bind_errors
+        # every detected address gets a row so it can be switched on later; virtual adapters only when chosen
+        c.addrs = [dict(ip=d["ip"], kind=d["kind"], on=d["ip"] in share.proxy.listeners and d["ip"] in ips,
+                        err=errs.get(d["ip"], "")) for d in self.ifaces if d["kind"] != "virtual" or d["ip"] in ips]
+        for ip in ips:                                          # chosen but no longer detected (e.g. typed / adapter went away)
+            if not any(x["ip"] == ip for x in c.addrs):
+                c.addrs.append(dict(ip=ip, kind="other", on=ip in share.proxy.listeners, err=errs.get(ip, "")))
         r = c.report = netsetup.Report(c.port, c.name)
         r.chosen_host = c.chosen or None
-        router, tunnel = MODES.get(getattr(c, "mode", "auto"), MODES["auto"])
         c.setup = setup = netsetup.AutoSetup(r, {
             "ensure_firewall": lambda: self._ensure_firewall(c.port),
+            "need_firewall": lambda: any(a["on"] for a in c.addrs),
             "is_live": lambda: c.live is share,
             "changed": lambda: ui(self._status_changed, c),
-            "tunnel_provider": lambda: self.app.settings.get("tunnel_provider", "cloudflare"),
-            "set_visitor_header": lambda h: setattr(share.proxy, "visitor_header", h or "CF-Connecting-IP"),
-            "legacy_mapping": lambda: UPnPPortMapping(c.port, f"Handova {c.name}")})
+            "tunnel_provider": lambda: self.app.settings.get("tunnel_provider", "cloudflare")})
         if c is self.cfg:
             self.dev.delete(*self.dev.get_children())
             set_empty(self.dph, True)
         self._sync()
-        threading.Thread(target=setup.run, args=(router, tunnel), daemon=True).start()
+        threading.Thread(target=setup.run, args=(False, "always" if c.want_link else "off"), daemon=True).start()
 
     def _ensure_firewall(self, port):
         """Worker thread: make sure the inbound rule exists (Windows shows its admin prompt for the add)."""
@@ -542,7 +584,6 @@ class SenderPage(ctk.CTkFrame):
         r = c.report
         if not (c.live and r):
             return
-        c.host = netsetup.primary_host(r, c.chosen or c.host)     # a working public address wins for Copy / QR
         if c is self.cfg:
             self.status.show(c)
             self._refresh_chips()
@@ -558,6 +599,74 @@ class SenderPage(ctk.CTkFrame):
     def stop_link(self, c):
         if c and c.setup:
             threading.Thread(target=c.setup.stop_tunnel, daemon=True).start()
+
+    # ---- the addresses a running share can be reached on (each can be stopped / enabled on its own)
+    def addresses(self, c):
+        """-> one dict per address: key, kind, label, value, host, on, busy, err, ready, good, note."""
+        r, out = c.report, []
+        for a in c.addrs:
+            host = f"{a['ip']}:{c.port}"
+            if a["err"]:
+                note = "Could not open this address: " + a["err"]
+            elif a["on"]:
+                note = "Live · " + KIND_NOTE.get(a["kind"], "")
+            else:
+                note = "Stopped · switch on to let devices connect"
+            out.append(dict(key=a["ip"], kind=a["kind"], label=kind_name(a["kind"]), value=host, host=host, on=a["on"],
+                            busy=False, err="" if a["on"] else a["err"], ready=True, good=a["on"] and not a["err"],
+                            note=note))
+        if r is not None:
+            tun = r.steps["tunnel"]
+            url = r.tunnel_url or ""
+            working = r.running and tun.state == "run"
+            if working:
+                note = tun.detail or "Creating the link…"
+            elif url and tun.state == "ok":
+                note = "Live · encrypted https link, works from any network"
+            elif url:
+                note = "Created, waiting for it to answer…"
+            elif tun.state == "fail":
+                note = tun.detail
+            else:
+                note = "Stopped · switch on to create a free https link"
+            out.append(dict(key="link", kind="link", label="Public link", value=url or "No link yet", host="",
+                            on=bool(url) or working, busy=working, err="", ready=tun.state == "ok",
+                            good=bool(url) and tun.state == "ok", note=note))
+        return out
+
+    def toggle_address(self, c, key, on):
+        """Switch one address off / on while the share keeps running on the others."""
+        if not c.live:
+            return
+        if key == "link":
+            return (self.create_link if on else self.stop_link)(c)
+        a = next((x for x in c.addrs if x["ip"] == key), None)
+        px = c.live.proxy
+        if not a or not px:
+            return
+
+        def work():
+            err = ""
+            try:
+                px.listen(key) if on else px.unlisten(key)
+            except OSError as e:
+                err = e.strerror or str(e)
+            ui(done, err)
+
+        def done(err):
+            if c.live is None:
+                return
+            a["on"], a["err"] = bool(on and not err), err
+            self._note(c, f"{key} {'enabled' if a['on'] else 'stopped' if not err else 'could not be enabled'}")
+            if a["on"] and c.setup and c.report and c.report.steps["firewall"].state == "skip":
+                threading.Thread(target=c.setup.fix_firewall, daemon=True).start()      # first local address: open the firewall
+            self._status_changed(c)
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_all(self, c, on):
+        for a in self.addresses(c):
+            if a["on"] != on and not a["busy"]:
+                self.toggle_address(c, a["key"], on)
 
     # ---- live updates (once a second, on the Tk thread)
     def _poll(self):
@@ -642,6 +751,7 @@ class SenderPage(ctk.CTkFrame):
         c.event_text = f"{time.strftime('%H:%M:%S')}   {self._label(ip)} {msg}"
         if c is self.cfg:
             self.event.configure(text=c.event_text)
+            fade(self.event, "text_color", TEXT, MUTED, 1200)
             if verified:
                 self._status_changed(c)
         if kind in ("connected", "locked", "auth_failed"):

@@ -15,20 +15,21 @@ Current prerelease: `v1.0.0-rc.1`. The first stable release is planned as `v1.0.
 - `build.py`, `build.bat`, `build/`, `dist/`, `requirements.txt` — Windows packaging configuration and outputs.
 - `README-ANDROID.md` — Android build notes.
 
-## Sharing over the internet (automatic)
+## Sharing (addresses)
 
-When you start a share, Handova asks once how far it may go, then does the setup itself (`windows/core/netsetup.py`):
+Router port forwarding / public-IP sharing is no longer offered (most ISPs use CGNAT). When you start a share, Handova asks
+**which addresses it should be reachable on**: tick one, several or all of this PC's network addresses (LAN cable, Wi-Fi,
+Hotspot, Tailscale …) and/or a free public https link. Each ticked address becomes its own listener on the share's port
+(`ShareProxy.listen` / `unlisten`, plus an always-on 127.0.0.1 used by the public link).
 
-1. checks the share server is listening,
-2. adds the Windows Firewall rule,
-3. asks the router to forward the port (UPnP, with an expiring lease so a crash never leaves it open),
-4. detects CGNAT / double NAT by comparing the router's WAN address with your public IP,
-5. tests from the outside whether the port is really reachable,
-6. if direct access can't work, creates a free public https link: by default `https://….trycloudflare.com` (cloudflared, downloaded once on first use), or over SSH (`https://….lhr.life`, using the OpenSSH client built into Windows, no download). Choose in Settings > Public link method; if the cloudflared download fails, SSH is used automatically.
+While the share runs, the Send tab lists every address with its own switch to **stop or enable just that address**
+(stopping also cuts downloads that came in through it), plus Copy and QR. The PIN has a Copy button. The Windows Firewall rule
+is only added when a network address is on (`netsetup.AutoSetup`, hook `need_firewall`); the public link is created with
+cloudflared (default) or SSH, see Settings > Public link method. The old router / NAT / internet steps remain in
+`netsetup.py` for tests but are not used by the UI.
 
-The Send tab shows the result live (headline, step chips, ready-to-copy addresses). **Details** shows every step with
-its error and fix, and every error window in the app has a **Copy** button. dufs (used only for sending) is downloaded and checksum-verified
-from the first-run dialog if it is missing; missing Python packages are offered for install when running from source.
+**Details** shows every step with its error and fix, and every error window in the app has a **Copy** button. dufs (used only
+for sending) is downloaded and checksum-verified from the first-run dialog if it is missing; missing Python packages are offered for install when running from source.
 
 Public link and receivers: a Handova receiver on a PC accepts the link too (type or scan it; the QR "Handova app"
 mode carries the PIN). Behind the link, `fb_core` reads the visitor-address header of the provider in use (`CF-Connecting-IP` for Cloudflare, the rightmost `X-Forwarded-For` for SSH), but only when the

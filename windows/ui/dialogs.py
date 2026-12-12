@@ -6,6 +6,7 @@ dufs prompt, and the connection how-to guide.
 """
 from . import state
 from .common import *
+from .widgets import KIND_COLOR, KIND_ICON, KIND_NOTE, Badge
 from ..utils.diagnostics import log_diagnostic, recent_diagnostics
 
 # ---------------------------------------------------------------- dialogs
@@ -1032,49 +1033,132 @@ class ErrorDialog(Dialog):
 
 
 # ---------------------------------------------------------------- how should people reach this share?
-class ShareOptionsDialog(Dialog):
-    MODES = (
-        ("auto", "Automatic (recommended)",
-         "Sets up the firewall, asks your router to open the port, and if your ISP or router makes that "
-         "impossible, creates a free public https link instead."),
-        ("direct", "Router port only",
-         "Firewall + router port forwarding. No public link. Needs a router with UPnP and an ISP that gives you a real public IP."),
-        ("link", "Public link only",
-         "No router changes at all. Creates a free https link that works from any network, even behind CGNAT."),
-        ("local", "Local network / VPN only",
-         "Nothing is opened to the internet. Only devices on the same Wi-Fi / LAN / Tailscale can connect."),
-    )
+class AddrChoice(ctk.CTkFrame):
+    """One selectable address: icon, address, kind badge, a note, and a sliding switch. Click anywhere to toggle."""
 
-    def __init__(self, app, share_name, port, on_ok, default="auto"):
-        super().__init__(app, "Start sharing", 560, 580)
-        self.on_ok = on_ok
-        self.label(f"How should people reach “{share_name}”?", font=F(17, True), wraplength=500,
+    def __init__(self, master, key, title, kind, note, on, on_change, mono=True, dim=False):
+        super().__init__(master, fg_color=CARD2, corner_radius=12, border_width=1, border_color=LINE)
+        from .anim import Toggle
+        self.key, self.kind, self.on_change, self._on, self._hover = key, kind, on_change, bool(on), False
+        self.columnconfigure(1, weight=1)
+        col = KIND_COLOR.get(kind, MUTED)
+        self.icon = ctk.CTkLabel(self, text=KIND_ICON.get(kind, "🌐"), font=F(20), width=44, text_color=col)
+        self.icon.grid(row=0, column=0, rowspan=2, padx=(10, 0), pady=10)
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=1, sticky="w", pady=(10, 0))
+        self.title = ctk.CTkLabel(top, text=title, text_color=MUTED if dim else TEXT,
+                                  font=ctk.CTkFont(family="Consolas", size=15, weight="bold") if mono else F(14, True))
+        self.title.pack(side="left")
+        Badge(top, kind, bg=CARD2).pack(side="left", padx=10)
+        self.note = ctk.CTkLabel(self, text=note, font=F(12), text_color=MUTED, anchor="w", justify="left", wraplength=380)
+        self.note.grid(row=1, column=1, sticky="w", pady=(0, 10))
+        self.switch = Toggle(self, on=on, command=lambda v: self.set(v), bg=CARD2)
+        self.switch.grid(row=0, column=2, rowspan=2, padx=16)
+        for w in (self, self.icon, self.title, self.note, top):
+            w.bind("<Button-1>", lambda e: self.set(not self._on))
+            w.bind("<Enter>", lambda e: self._hovering(True))
+            w.bind("<Leave>", lambda e: self._hovering(False))
+        self._paint(animate=False)
+
+    def _hovering(self, v):
+        self._hover = v
+        self._paint()
+
+    def _paint(self, animate=True):
+        from .anim import fade, lerp_color
+        col = KIND_COLOR.get(self.kind, ACCENT)
+        border = col if self._on else (MUTED if self._hover else LINE)
+        bg = lerp_color(CARD2, col, 0.10) if self._on else CARD2
+        if animate:
+            fade(self, "border_color", self.cget("border_color"), border, 160)
+            fade(self, "fg_color", self.cget("fg_color"), bg, 160)
+        else:
+            self.configure(border_color=border, fg_color=bg)
+
+    def set(self, v, animate=True):
+        v = bool(v)
+        if v == self._on:
+            return
+        self._on = v
+        self.switch.set(v, animate)
+        self._paint(animate)
+        self.on_change()
+
+    @property
+    def selected(self):
+        return self._on
+
+
+class ShareOptionsDialog(Dialog):
+    """Pick which addresses this share is reachable on: any number of this PC's network addresses, or all of them,
+    and/or a public https link. Each can be stopped / enabled again later from the status panel."""
+
+    def __init__(self, app, share_name, port, ifaces, picked, link, on_ok):
+        n = len(ifaces)
+        super().__init__(app, "Start sharing", 600, min(720, 262 + 84 * (max(1, n) + 1)))
+        self.on_ok, self.rows, self.link_row = on_ok, [], None
+        self.label(f"Where should “{share_name}” be available?", font=F(18, True), wraplength=540,
                    justify="left").pack(anchor="w", padx=26, pady=(20, 2))
-        self.label(f"Port {port}. Handova does the setup for you; you only choose how far it may go.",
-                   text_color=MUTED, wraplength=500, justify="left").pack(anchor="w", padx=26, pady=(0, 10))
-        self.mode = ctk.StringVar(value=default if default in {m for m, _, _ in self.MODES} else "auto")
-        # buttons first so they can never be pushed out of view
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(side="bottom", fill="x", padx=26, pady=16)
-        self.remember = ctk.CTkCheckBox(row, text="Don't ask again", font=F(12), fg_color=ACCENT, hover_color=ACCENT_H)
+        self.label(f"Port {port}. Pick one address, several, or all. Devices can only connect through the "
+                   "addresses you switch on, and you can stop or enable each one later.",
+                   text_color=MUTED, wraplength=540, justify="left").pack(anchor="w", padx=26, pady=(0, 8))
+
+        # bottom first so it can never be pushed out of view
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=26, pady=(4, 16))
+        self.remember = ctk.CTkCheckBox(foot, text="Don't ask again", font=F(12), fg_color=ACCENT, hover_color=ACCENT_H)
         self.remember.pack(side="left")
-        button(row, "▶  Start sharing", self.go, "primary", 150).pack(side="right")
-        button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
-        self.label("Anyone who has the address AND the PIN can download. Direct connections are not encrypted; "
+        self.go_btn = button(foot, "▶  Start sharing", self.go, "primary", 190)
+        self.go_btn.pack(side="right")
+        button(foot, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
+        self.label("Anyone who has an address AND the PIN can download. Connections on your network are not encrypted; "
                    "the public link is encrypted (https) between visitors and the link service.",
-                   text_color=MUTED, font=F(11), wraplength=500, justify="left").pack(side="bottom", anchor="w", padx=26)
-        for key, title, desc in self.MODES:
-            f = ctk.CTkFrame(self, fg_color=CARD2, corner_radius=10)
-            f.pack(fill="x", padx=26, pady=4)
-            ctk.CTkRadioButton(f, text=title, variable=self.mode, value=key, font=F(13, True),
-                               fg_color=ACCENT, hover_color=ACCENT_H).pack(anchor="w", padx=14, pady=(10, 0))
-            ctk.CTkLabel(f, text=desc, font=F(12), text_color=MUTED, wraplength=430, justify="left",
-                         anchor="w").pack(anchor="w", padx=40, pady=(0, 10))
+                   text_color=MUTED, font=F(11), wraplength=540, justify="left").pack(side="bottom", anchor="w", padx=26)
+
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=26, pady=(0, 4))
+        ctk.CTkLabel(bar, text="ON YOUR NETWORK", font=F(11, True), text_color=MUTED).pack(side="left")
+        self.count = ctk.CTkLabel(bar, text="", font=F(12), text_color=MUTED)
+        self.count.pack(side="right")
+        button(bar, "None", lambda: self._all(False), "flat", 54).pack(side="right", padx=(6, 0))
+        button(bar, "Select all", lambda: self._all(True), "ghost", 90).pack(side="right")
+
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE,
+                                      scrollbar_button_hover_color="#3a4252")
+        body.pack(fill="both", expand=True, padx=(18, 14))
+        for d in ifaces:
+            r = AddrChoice(body, d["ip"], d["ip"], d["kind"], KIND_NOTE.get(d["kind"], ""), d["ip"] in picked,
+                           self._changed, dim=d["kind"] == "virtual")
+            r.pack(fill="x", padx=8, pady=4)
+            self.rows.append(r)
+        if not ifaces:
+            self.label("No network address found. Connect to a network, or use the public link below.",
+                       text_color=MUTED).pack(padx=16, pady=10)
+        ctk.CTkLabel(body, text="FROM ANYWHERE", font=F(11, True), text_color=MUTED).pack(anchor="w", padx=12, pady=(12, 0))
+        self.link_row = AddrChoice(body, "link", "Public link (https)", "link", KIND_NOTE["link"] + ". Created right after sharing starts.",
+                                   link, self._changed, mono=False)
+        self.link_row.pack(fill="x", padx=8, pady=4)
+        self._changed(animate=False)
+
+    def _all_rows(self):
+        return self.rows + [self.link_row]
+
+    def _all(self, v):
+        for r in self._all_rows():
+            r.set(v)
+
+    def _changed(self, animate=True):
+        n = sum(r.selected for r in self._all_rows())
+        total = len(self._all_rows())
+        self.count.configure(text=f"{n} of {total} selected")
+        self.go_btn.configure(state="normal" if n else "disabled",
+                              text=f"▶  Start on {n} address{'es' if n != 1 else ''}" if n else "Pick an address")
 
     def go(self):
-        mode, remember = self.mode.get(), bool(self.remember.get())
+        ips = [r.key for r in self.rows if r.selected]
+        link, remember = self.link_row.selected, bool(self.remember.get())
         self.destroy()
-        self.on_ok(mode, remember)
+        self.on_ok(ips, link, remember)
 
 
 # ---------------------------------------------------------------- sharing details (full checklist)
@@ -1142,6 +1226,8 @@ class SharingDetailsDialog(Dialog):
         self.sub.configure(text=f"{title}. {sub}")
         self.recheck_btn.configure(state="disabled" if r.running else "normal")
         for s in r.ordered():
+            if s.key not in netsetup.UI_STEPS:
+                continue
             icon, col = self.ICON.get(s.state, ("·", MUTED))
             card = ctk.CTkFrame(self.body, fg_color=CARD2, corner_radius=10)
             card.pack(fill="x", padx=6, pady=4)

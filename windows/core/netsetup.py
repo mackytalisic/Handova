@@ -48,6 +48,10 @@ STEPS = (("server", "Share server"),
          ("internet", "Internet reachability"),
          ("tunnel", "Public link"))
 
+# The steps the app shows. Router port forwarding / NAT / internet tests are no longer offered (most ISPs use CGNAT now);
+# the engine for them below is kept only so old callers and tests keep working.
+UI_STEPS = ("server", "firewall", "tunnel")
+
 SHORT = {"server": "Server", "firewall": "Firewall", "router": "Router", "nat": "Network",
          "internet": "Internet", "tunnel": "Public link"}
 
@@ -957,13 +961,12 @@ class AutoSetup:
                     self._nat()
                     self._internet()
                 else:
-                    why = ("you chose local network / VPN only" if tunnel == "off"
-                           else "the public link is used instead of router forwarding")
                     for k in ("router", "nat", "internet"):
-                        self._step(k, SKIP, f"Skipped: {why}.")
+                        self._step(k, SKIP, "Not used: router port forwarding is not offered.")
                 if not self._live():
                     return
-                if r.steps["server"].state != FAIL and (tunnel == "always" or (tunnel == "auto" and self._needs_link())):
+                up = bool(self.tunnel and self.tunnel.alive())       # a link that is already running stays checked
+                if r.steps["server"].state != FAIL and (tunnel == "always" or up or (tunnel == "auto" and self._needs_link())):
                     self._tunnel()
                 else:
                     self._step("tunnel", SKIP, "Not used." if tunnel == "off" else "Not needed: direct access works.")
@@ -983,6 +986,7 @@ class AutoSetup:
     def start_tunnel(self):
         """The 'Create public link' button."""
         with self._lock:
+            self._tunnel_mode = "always"                     # a later re-check keeps the link the person asked for
             self.r.running = True
             self._chg()
             try:
@@ -995,6 +999,7 @@ class AutoSetup:
 
     def stop_tunnel(self):
         t, self.tunnel = self.tunnel, None
+        self._tunnel_mode = "off"                            # a re-check must not bring back a link that was stopped
         self.r.tunnel_url = None
         if t:
             t.stop()
@@ -1041,9 +1046,17 @@ class AutoSetup:
         self._step("server", FAIL, f"Nothing is accepting connections on port {r.port}.",
                    "The share's local server did not answer.", "Stop and start the share, or pick another port.")
 
+    def fix_firewall(self):
+        """Run the firewall step again (e.g. after a local address was switched on)."""
+        with self._lock:
+            self._firewall()
+
     def _firewall(self):
         if not fw_supported():
             return self._step("firewall", SKIP, "Not needed on this system.")
+        need = self.h.get("need_firewall")
+        if need and not need():
+            return self._step("firewall", SKIP, "Not needed: no local network address is switched on.")
         self._step("firewall", RUN, "Adding an inbound rule… (approve the Windows prompt if it appears)")
         ensure = self.h.get("ensure_firewall")
         try:

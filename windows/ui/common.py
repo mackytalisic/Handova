@@ -29,7 +29,7 @@ from ..core.transfer import (APP_NAME, AUTH_USER, DEFAULT_PORT, NOWIN, PORT_SPAN
                      config_dir, dir_size, find_dufs, find_senders, fmt_eta, fw_add, fw_exists, fw_remove,
                      fw_supported, human, load_json, local_ips, make_payload, parse_payload, port_open, source_addr, source_url, http_conn,
                      public_ip, dufs_source, dufs_version, save_json, scan_nearby, tailscale_name_map,
-                     fw_rule_ports,
+                     fw_rule_ports, network_interfaces, KIND_LABEL,
                      tailscale_status)
 
 

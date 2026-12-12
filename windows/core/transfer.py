@@ -688,8 +688,17 @@ class ShareProxy:
         self.total_bytes, self.total_speed = 0, 0.0
         self._last_total, self._last_tick = 0, time.time()
         self._rid = itertools.count(1)
-        self.httpd = None
+        self.listeners = {}                        # bind address -> server; one per address that is switched on
+        self.bind_errors = {}                      # bind address -> why it could not be opened
+        self._llock = threading.RLock()
+        self._handler = None
         self.visitor_header = "CF-Connecting-IP"   # set by the public-link provider in use
+
+    @property
+    def httpd(self):
+        """Truthy while the proxy runs (the loopback listener stays up even if every address is switched off)."""
+        with self._llock:
+            return next(iter(self.listeners.values()), None)
 
     # ---- bookkeeping
     def _event(self, kind, ip):
@@ -783,7 +792,10 @@ class ShareProxy:
                      "blocked": c["ip"] in self.blocked} for c in self.clients.values()]
 
     # ---- server
-    def start(self):
+    def start(self, binds=None):
+        """binds: addresses to listen on (None = every address). 127.0.0.1 is always added, because the share's
+        own checks and the public link connect through it. Each address can later be switched with listen() /
+        unlisten()."""
         proxy = self
 
         class H(BaseHTTPRequestHandler):
@@ -821,6 +833,8 @@ class ShareProxy:
                 return ip
 
             def handle_any(self):
+                if getattr(self.server, "closing", False):        # this address was just switched off
+                    return self._deny(503)
                 ip = self.visitor_ip()
                 if ip in proxy.blocked:
                     return self._deny(403)
@@ -972,7 +986,7 @@ class ShareProxy:
                 try:
                     while True:
                         chunk = r.read(262144)
-                        if not chunk or ip in proxy.blocked:
+                        if not chunk or ip in proxy.blocked or getattr(self.server, "closing", False):
                             break
                         self.wfile.write(chunk)
                         if track:
@@ -984,18 +998,52 @@ class ShareProxy:
                         proxy.end(ip, rid)
                     conn.close()
 
-        self.httpd = _Srv(("0.0.0.0", self.port), H)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self._handler = H
+        hosts = list(dict.fromkeys(binds or ["0.0.0.0"]))
+        if "0.0.0.0" not in hosts and "127.0.0.1" not in hosts:
+            hosts.append("127.0.0.1")
+        for h in hosts:
+            try:
+                self.listen(h)
+            except OSError as e:
+                if h in ("0.0.0.0", "127.0.0.1"):           # nothing can work without these
+                    self.stop()
+                    raise
+                self.bind_errors[h] = e.strerror or str(e)    # one adapter failing must not stop the others
+        if not self.listeners:
+            raise OSError(f"Could not open port {self.port} on any address.")
         return self
 
-    def stop(self):
-        if self.httpd:
+    def listen(self, host):
+        """Start accepting connections on one address. Raises OSError when it cannot be opened."""
+        with self._llock:
+            if host in self.listeners:
+                return
+            srv = _Srv((host, self.port), self._handler)
+            srv.closing = False
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.listeners[host] = srv
+            self.bind_errors.pop(host, None)
+
+    def unlisten(self, host):
+        """Stop accepting on one address and cut the downloads that came in through it."""
+        with self._llock:
+            srv = self.listeners.pop(host, None)
+        if srv:
+            srv.closing = True
             try:
-                self.httpd.shutdown()
-                self.httpd.server_close()
+                srv.shutdown()
+                srv.server_close()
             except Exception:
                 pass
-            self.httpd = None
+
+    def listening(self, host):
+        with self._llock:
+            return host in self.listeners
+
+    def stop(self):
+        for h in list(self.listeners):
+            self.unlisten(h)
 
 
 # ------------------------------------------------------------------ change detection
@@ -1111,7 +1159,8 @@ class Share:
         self.tmp = None
         self.log = deque(maxlen=30)
 
-    def start(self):
+    def start(self, binds=None):
+        """binds: the local addresses to share on (None = all). See ShareProxy.start."""
         if not self.dufs:
             raise RuntimeError("dufs not found. Install it (winget install sigoden.Dufs) or bundle dufs.exe.")
         tree = ShareTree(self.items)
@@ -1145,7 +1194,7 @@ class Share:
             self.proxy = ShareProxy(self.port, None, AUTH_USER, self.pin, self.on_event, self.on_transfer,
                                     watcher=self.watcher, label=self.name, tree=tree, backends=backends,
                                     inner_auth="Basic " + base64.b64encode(f"{AUTH_USER}:{secret}".encode()).decode()
-                                    ).start()
+                                    ).start(binds)
         except OSError as e:
             self.stop()
             raise RuntimeError(f"Could not start sharing on port {self.port} ({e.strerror or e}).")

@@ -1,4 +1,4 @@
-"""Small reusable widgets shared by the pages (currently just the transfer ProgressPanel)."""
+"""Small reusable widgets shared by the pages: the transfer ProgressPanel, address badges and kind metadata."""
 from .common import *
 
 # ---------------------------------------------------------------- progress panel (receiver)
@@ -36,3 +36,38 @@ class ProgressPanel(ctk.CTkFrame):
         tot = f" / {human(total)}" if total else ""
         self.stats.configure(text=f"{frac * 100:.1f}%    {human(done)}{tot}    ↓ {human(speed)}/s    ETA {fmt_eta(eta)}")
         self.detail.configure(text=detail or " ")
+
+
+# ---------------------------------------------------------------- address kinds (LAN cable, Wi-Fi, Tailscale …)
+KIND_ICON = {"lan": "🔌", "wifi": "📶", "hotspot": "📡", "tailscale": "🔒", "bluetooth": "🔷",
+             "virtual": "🧩", "other": "🌐", "link": "🔗", "custom": "✎"}
+KIND_COLOR = {"lan": "#60a5fa", "wifi": "#2dd4bf", "hotspot": "#fbbf24", "tailscale": "#a78bfa", "bluetooth": "#60a5fa",
+              "virtual": MUTED, "other": MUTED, "link": "#fb923c", "custom": MUTED}
+KIND_NOTE = {"lan": "Devices on the same router / switch", "wifi": "Devices on the same Wi-Fi",
+             "hotspot": "Devices connected to this PC's hotspot", "tailscale": "Your Tailscale devices (encrypted)",
+             "bluetooth": "Bluetooth network", "virtual": "VM / container adapter, rarely what you want",
+             "other": "Devices on this network", "link": "Free https link, works from any network",
+             "custom": "Typed address"}
+
+
+def kind_name(kind):
+    return "Public link" if kind == "link" else KIND_LABEL.get(kind, "Custom")
+
+
+class Badge(ctk.CTkLabel):
+    """A small rounded tag such as '🔌 LAN cable', tinted with the colour of its kind."""
+
+    def __init__(self, master, kind="other", text=None, bg=CARD2, **kw):
+        self._bg = bg
+        super().__init__(master, text="", corner_radius=7, font=F(11, True), height=22, **kw)
+        self.set_kind(kind, text)
+
+    def set_kind(self, kind, text=None):
+        col = KIND_COLOR.get(kind, MUTED)
+        self.configure(text=f" {KIND_ICON.get(kind, '')}  {text or kind_name(kind)} ", text_color=col,
+                       fg_color=_tint(self._bg, col, 0.16))
+
+
+def _tint(bg, col, a):
+    from .anim import lerp_color
+    return lerp_color(bg, col, a)
