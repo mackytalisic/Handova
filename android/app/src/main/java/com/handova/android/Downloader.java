@@ -444,13 +444,22 @@ final class Downloader {
                 int code = c.getResponseCode();
                 if (code == 404) return "missing";
                 if (code != 200) throw new Net.HttpErr(code, "HTTP " + code);
-                long len = c.getContentLengthLong();
+                long[] enc = E2E.parseHeader(c.getHeaderField(E2E.HEADER_NAME));      // set only on public-link responses
+                if (enc != null && s.key.isEmpty()) {
+                    throw new IllegalStateException("This public link is end-to-end encrypted, but the key is missing. "
+                            + "Add the sender again with the full link (the part after #key=) or its QR code.");
+                }
+                if (enc == null && !s.key.isEmpty() && s.secure()) {
+                    throw new IllegalStateException("The sender did not encrypt this download although the link has a key, so it was refused.");
+                }
+                long len = enc != null ? (enc[1] >= 0 ? enc[1] : size) : c.getContentLengthLong();     // plaintext size
                 out = d.open(rel, len > 0 ? len : size);
                 if (out.skipped) {
                     finished = true;
                     return "same";
                 }
-                try (InputStream in = c.getInputStream(); OutputStream os = out.stream) {
+                try (InputStream in = enc != null ? new E2E.DecryptStream(E2E.decodeKey(s.key), c.getInputStream(), 0) : c.getInputStream();
+                     OutputStream os = out.stream) {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) > 0) {

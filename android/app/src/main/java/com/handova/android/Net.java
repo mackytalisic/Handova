@@ -635,7 +635,9 @@ final class Net {
 
     /** Payload of a public link: the same https link plus the PIN, as the Windows app makes it. */
     static String linkPayload(String url, String pin, String name) {
-        return url + "/?pin=" + android.net.Uri.encode(pin) + (name == null || name.isEmpty() ? "" : "&name=" + android.net.Uri.encode(name));
+        int h = url.indexOf('#');                              // the E2E key stays in the #fragment, after the query
+        String base = h >= 0 ? url.substring(0, h) : url, frag = h >= 0 ? url.substring(h) : "";
+        return base + "/?pin=" + android.net.Uri.encode(pin) + (name == null || name.isEmpty() ? "" : "&name=" + android.net.Uri.encode(name)) + frag;
     }
 
     /** Parses handova://host:port?pin=..&name=.. , "host[:port] pin", or an http(s):// link (+ ?pin=.. or a second word).
@@ -662,8 +664,10 @@ final class Net {
                 if ((pin == null || pin.isEmpty()) && words.length == 2) pin = words[1];
                 String name = u.getQueryParameter("name");
                 int port = u.getPort() > 0 ? u.getPort() : (secure ? 443 : 80);
-                return new Store.Sender(name == null || name.isEmpty() ? u.getHost() : name, u.getHost(), Integer.toString(port),
+                Store.Sender sd = new Store.Sender(name == null || name.isEmpty() ? u.getHost() : name, u.getHost(), Integer.toString(port),
                         pin == null ? "" : pin, secure ? "https" : "http");
+                if (secure) sd.key = E2E.keyFromFragment(u.getFragment());     // public links carry the E2E key after '#'
+                return sd;
             }
             String[] parts = t.split("\\s+");
             if (parts.length == 2) {

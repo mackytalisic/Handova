@@ -34,6 +34,8 @@ final class Store {
         String name = "", host = "", port = "8765", pin = "";
         /** "http" for an ip:port sender on the local network, "https" for a public link (Cloudflare). */
         String scheme = "http";
+        /** End-to-end key (base64url) of a public link: it comes only from the link's #key= fragment. "" for LAN senders. */
+        String key = "";
 
         Sender() {}
 
@@ -92,8 +94,10 @@ final class Store {
                 String host = o.optString("host");
                 if (host.isEmpty()) continue;
                 String scheme = o.optString("scheme", "http");
-                out.add(new Sender(o.optString("name"), host, o.optString("port", "https".equals(scheme) ? "443" : "8765"),
-                        o.optString("pin"), scheme));
+                Sender sd = new Sender(o.optString("name"), host, o.optString("port", "https".equals(scheme) ? "443" : "8765"),
+                        o.optString("pin"), scheme);
+                sd.key = o.optString("key", "");
+                out.add(sd);
             }
         } catch (Exception ignored) {
         }
@@ -105,7 +109,7 @@ final class Store {
             JSONArray a = new JSONArray();
             for (Sender s : list) {
                 a.put(new JSONObject().put("name", s.name).put("host", s.host).put("port", s.port).put("pin", s.pin)
-                        .put("scheme", s.scheme));
+                        .put("scheme", s.scheme).put("key", s.key));
             }
             prefs(c).edit().putString("senders", a.toString()).apply();
         } catch (Exception ignored) {

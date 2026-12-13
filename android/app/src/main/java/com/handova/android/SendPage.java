@@ -898,12 +898,12 @@ final class SendPage {
                 TextView url = Ui.text(a, tun.url(), 14, Ui.TEXT, true);
                 url.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
                 lc.addView(url, Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 0));
-                TextView sub = Ui.text(a, "PIN  " + l.pin + "\nIt can take a few seconds before the link opens on the other device.", 12, Ui.MUTED, false);
+                TextView sub = Ui.text(a, "PIN  " + l.pin + "\nEnd-to-end encrypted: the key travels only inside the copied link and QR code. It can take a few seconds before the link opens on the other device.", 12, Ui.MUTED, false);
                 sub.setLineSpacing(0, 1.2f);
                 lc.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 12));
                 LinearLayout bs = Ui.horizontal(a);
-                bs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "PasSend", tun.url() + " " + l.pin)), Ui.weight(1));
-                bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showLinkQr(a, tun.url(), l.pin, l.name)),
+                bs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "PasSend", E2E.withKey(tun.url(), l.e2eKey) + " " + l.pin)), Ui.weight(1));
+                bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showLinkQr(a, E2E.withKey(tun.url(), l.e2eKey), l.pin, l.name)),
                         Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
                 lc.addView(bs);
             }

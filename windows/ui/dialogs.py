@@ -250,10 +250,12 @@ class QRShowDialog(Dialog):
 
     def payload(self, mode):
         if self.url:                                          # public https link
+            base, _, frag = self.url.partition("#")           # the E2E key stays in the #fragment, after the query
+            frag = f"#{frag}" if frag else ""
             if mode == "PasSend app":                         # same link + PIN: PasSend on a PC reads it; a browser ignores the PIN
                 from urllib.parse import quote
-                return f"{self.url}/?pin={quote(self.pin)}&name={quote(self.name)}"
-            return self.url
+                return f"{base}/?pin={quote(self.pin)}&name={quote(self.name)}{frag}"
+            return f"{base}/{frag}"
         if mode == "PasSend app":
             return make_payload(self.host, self.port, self.pin, self.name)
         return f"http://{self.host}:{self.port}/"
@@ -266,7 +268,7 @@ class QRShowDialog(Dialog):
         if mode == "PasSend app":
             self.caption.configure(text=f"{self.host}:{self.port}   •   PIN {self.pin}")
         else:
-            where = self.url or f"http://{self.host}:{self.port}/"
+            where = self.url.partition("#")[0] if self.url else f"http://{self.host}:{self.port}/"
             self.caption.configure(text=f"{where}\nUser: {AUTH_USER}   Password (PIN): {self.pin}")
 
     def save(self):

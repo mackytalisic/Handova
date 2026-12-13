@@ -170,6 +170,7 @@ final class Dialogs {
             // A PIN the person typed or changed here wins over a (possibly old) ?pin= inside a pasted link.
             if (d != null && !pn.isEmpty() && !pn.equals(initialPin)) d.pin = pn;
             if (d != null && d.pin.isEmpty()) d = null;
+            if (d != null && d.key.isEmpty() && existing != null && existing.same(d)) d.key = existing.key;   // keep the E2E key when only the name/PIN is edited
             if (d == null) {
                 Ui.toast(a, "Address and PIN are required");
                 return;
@@ -263,7 +264,7 @@ final class Dialogs {
         } catch (Exception e) {
             s.add(Ui.text(a, "Could not create the QR code: " + e.getMessage(), 13, Ui.BAD, false));
         }
-        TextView t = Ui.text(a, url + "\nPIN  " + pin, 14, Ui.TEXT, true);
+        TextView t = Ui.text(a, url.replaceAll("#.*$", "") + "\nPIN  " + pin, 14, Ui.TEXT, true);
         t.setGravity(Gravity.CENTER);
         t.setLineSpacing(0, 1.25f);
         s.add(t, Ui.margins(Ui.lp(-1, -2), a, 0, 16, 0, 16));

@@ -1,7 +1,7 @@
 """The Send tab: per-share configuration (ShareCfg) and the SenderPage that lists/edits/runs them."""
 import ipaddress
 
-from ...core import netsetup
+from ...core import e2e, netsetup
 
 from .. import state
 from ..common import *
@@ -469,7 +469,7 @@ class SenderPage(ctk.CTkFrame):
 
     def copy_address(self, c, a):
         if a["key"] == "link":
-            text = f"{a['value']}\nUser: {AUTH_USER}\nPIN: {c.pin}"
+            text = f"{a.get('secret') or a['value']}\nUser: {AUTH_USER}\nPIN: {c.pin}"
         else:
             text = f"{a['host']} {c.pin}"
         copy_text(self, text)
@@ -478,7 +478,7 @@ class SenderPage(ctk.CTkFrame):
     def show_qr_for(self, c, a):
         try:
             if a["key"] == "link":
-                QRShowDialog(self.app, "", c.port, c.pin, f"{socket.gethostname()} - {c.name}", url=a["value"])
+                QRShowDialog(self.app, "", c.port, c.pin, f"{socket.gethostname()} - {c.name}", url=a.get("secret") or a["value"])
             else:
                 host, port = a["host"].rsplit(":", 1)
                 QRShowDialog(self.app, host, int(port), c.pin, f"{socket.gethostname()} - {c.name}")
@@ -640,14 +640,16 @@ class SenderPage(ctk.CTkFrame):
             if working:
                 note = tun.detail or "Creating the link…"
             elif url and tun.state == "ok":
-                note = "Live · encrypted https link, works from any network"
+                note = "Live · end-to-end encrypted https link, works from any network"
             elif url:
                 note = "Created · not confirmed from this PC yet, checking again automatically. You can copy it now."
             elif tun.state == "fail":
                 note = tun.detail
             else:
                 note = "Stopped · switch on to create a free https link"
-            out.append(dict(key="link", kind="link", label="Public link", value=url or "No link yet", host="",
+            px = c.live.proxy if c.live else None
+            secret = e2e.with_key(url, px.e2e_key) if (url and px and px.e2e_key) else url     # key rides in #fragment only
+            out.append(dict(key="link", kind="link", label="Public link", value=url or "No link yet", secret=secret, host="",
                             on=bool(url) or working, busy=working, err="", ready=bool(url) and tun.state in ("ok", "warn"),
                             good=bool(url) and tun.state == "ok", note=note))
         return out

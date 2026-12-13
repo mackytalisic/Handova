@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, unquote, urlparse
 
+from . import e2e
 from .transfer import AUTH_USER, http_conn
 
 CHUNK = 262144
@@ -118,6 +119,12 @@ class DavClient:
     def __init__(self, source):
         self.source = dict(source)
         self.auth = "Basic " + base64.b64encode(f"{AUTH_USER}:{source['pin']}".encode()).decode()
+        self.key = None                      # E2E key: only public links (https + #key=...) carry one; LAN senders never do
+        if source.get("key"):
+            try:
+                self.key = e2e.key_from_b64u(source["key"])
+            except (ValueError, TypeError):
+                self.key = None
 
     def _open(self, method, path, headers=(), timeout=15, connect=6, cancel=None):
         conn = http_conn(self.source, connect)
@@ -319,21 +326,40 @@ class DavClient:
                         if r.status not in (200, 206):
                             raise DavError(_message(r.status), r.status)
                         new_tag = r.getheader("ETag") or r.getheader("Last-Modified")
-                        if have and (r.status == 200 or new_tag != tag):
+                        einfo = e2e.parse_header(r.getheader(e2e.HDR_NAME))      # set only on public-link responses
+                        if einfo and not self.key:
+                            raise DavError("This public link is end-to-end encrypted, but the key is missing. "
+                                           "Add the sender again with the full link (the part after #key=) or its QR code.")
+                        if self.key and self.source.get("scheme") == "https" and not einfo:
+                            raise DavError("The sender did not encrypt this download although the link has a key, "
+                                           "so it was refused.")
+                        if have and ((r.status == 200 and not einfo) or new_tag != tag):
                             add(-have)
                             have = 0
-                            if r.status == 206:           # file changed on the sender: start over
+                            if r.status == 206 or einfo:  # file changed on the sender: start over
                                 tag = None
                                 raise OSError("the file changed while downloading")
                         tag = new_tag
                         self._write_meta(meta, size, mtime, tag)
                         length = r.getheader("Content-Length")
                         expect = have + int(length) if length is not None else None
+                        src = r
+                        if einfo:                         # the server restarts on a 64 KiB chunk boundary <= have
+                            if einfo["start"] > have:
+                                raise OSError("the sender resumed at the wrong position")
+                            src = e2e.DecryptReader(r, self.key, einfo["start"], have - einfo["start"])
+                            expect = einfo["size"] if einfo["size"] >= 0 else size
                         with open(part, "r+b") as f:
                             f.seek(have)
                             f.truncate()
                             while True:
-                                chunk = r.read(CHUNK)
+                                try:
+                                    chunk = src.read(CHUNK)
+                                except (OSError, http.client.HTTPException):
+                                    raise
+                                except Exception as ex:   # bad tag / wrong key / tampered or cut stream
+                                    raise DavError("The encrypted download failed its integrity check "
+                                                   "(wrong key, or the data was altered or cut off).") from ex
                                 cancel.check()
                                 if not chunk:
                                     break

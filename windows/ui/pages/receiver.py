@@ -248,6 +248,9 @@ class ReceiverPage(ctk.CTkFrame):
         for i, old in enumerate(self.sources):               # same sender already listed -> reuse it
             if (old.get("host"), int(old.get("port", 0)), old.get("scheme") or "http") == \
                     (d["host"], d["port"], d.get("scheme") or "http"):
+                if d.get("key") and old.get("key") != d["key"]:      # a new public link session has a new key
+                    old["key"] = d["key"]
+                    save_json("senders.json", self.sources)
                 if old.get("pin") != d["pin"]:
                     if self.working:
                         return show_error(self.app, "Finish or cancel the active download before changing a sender's PIN.",
@@ -295,6 +298,10 @@ class ReceiverPage(ctk.CTkFrame):
         if not (0 <= idx < len(self.sources)):
             return
         selected = bool(self.src.selection() and int(self.src.selection()[0]) == idx)
+        old = self.sources[idx]
+        if not src.get("key") and old.get("key") and (old.get("host"), old.get("port"), old.get("scheme")) == \
+                (src.get("host"), src.get("port"), src.get("scheme")):
+            src["key"] = old["key"]                          # editing name/PIN must not drop the E2E key
         self.sources[idx] = src
         self.status.pop(idx, None)
         save_json("senders.json", self.sources)

@@ -5,3 +5,4 @@ pystray
 pyzbar
 psutil
 comtypes; sys_platform == "win32"
+cryptography

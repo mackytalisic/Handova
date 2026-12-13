@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 APP_NAME = "PasSend"
 from ..utils.config import CONFIG_DIR_NAME, config_dir, load_json, save_json
+from . import e2e
 from .sharetree import ShareTree
 DEFAULT_PORT = 8765
 PORT_SPAN = 16                                   # "Nearby" looks for senders on DEFAULT_PORT .. +15
@@ -684,8 +685,12 @@ def parse_payload(text):
             if not pin:
                 m = _PIN_LABEL_RE.search(t)
                 pin = m.group(1) if m else (words[1] if len(words) == 2 else "")
-            return {"host": u.hostname, "port": u.port or (443 if scheme == "https" else 80), "pin": pin,
-                    "name": q.get("name", [u.hostname])[0], "scheme": scheme}
+            d = {"host": u.hostname, "port": u.port or (443 if scheme == "https" else 80), "pin": pin,
+                 "name": q.get("name", [u.hostname])[0], "scheme": scheme}
+            key = e2e.key_from_fragment(u.fragment)         # public links carry the E2E key after '#'; LAN links never do
+            if key and scheme == "https":
+                d["key"] = e2e.b64u(key)
+            return d
         if t.lower().startswith("handova://"):
             u = urlparse(t)
             q = parse_qs(u.query)
@@ -798,22 +803,64 @@ PAGE_CSS = ("body{margin:0;background:#0e1013;color:#e7eaf0;font:15px system-ui,
             "span.s{color:#8b94a5;white-space:nowrap}span.n{overflow-wrap:anywhere}")
 
 
-def render_listing(path, rows):
+E2E_JS = r"""<script>
+(function(){
+var m=location.hash.match(/key=([A-Za-z0-9_-]{43})/),K=m&&m[1],C=65536,T=16,H=12;
+function b64(s){s=s.replace(/-/g,'+').replace(/_/g,'/');var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u}
+function cat(a,b){var o=new Uint8Array(a.length+b.length);o.set(a);o.set(b,a.length);return o}
+var note=document.getElementById('e2e');
+if(note)note.textContent=K?'End-to-end encrypted: files are decrypted in this page.':'This link is missing its #key=... part, so files cannot be decrypted. Open the full link.';
+document.querySelectorAll('a[data-d]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();dl(a).catch(function(e){alert('Download failed: '+(e&&e.message||e))})})});
+document.querySelectorAll('a[data-dir]').forEach(function(a){a.href+=location.hash});
+async function dl(a){
+ if(!K){alert('Open the full link, including the #key=... part.');return}
+ var key=await crypto.subtle.importKey('raw',b64(K),'AES-GCM',false,['decrypt']);
+ var name=decodeURIComponent(a.getAttribute('data-d').split('/').pop());
+ var w=null,parts=[];
+ if(window.showSaveFilePicker){var fh=await showSaveFilePicker({suggestedName:name});w=await fh.createWritable()}
+ var r=await fetch(a.getAttribute('data-d'),{credentials:'same-origin'});
+ if(!r.ok)throw new Error('HTTP '+r.status);
+ var hv=r.headers.get('X-Handova-Enc');
+ if(!hv)throw new Error('the sender did not encrypt this file');
+ var tm=hv.match(/size=(\d+)/),total=tm?+tm[1]:0,got=0,salt=null,idx=0,buf=new Uint8Array(0),sz=a.querySelector('.s');
+ async function open(c,fin){var n=new Uint8Array(12);n.set(salt);new DataView(n.buffer).setUint32(8,idx++);
+  var p=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:n,additionalData:new Uint8Array([72,86,69,49,fin?1:0])},key,c));
+  got+=p.length;if(w)await w.write(p);else parts.push(p);if(sz&&total)sz.textContent=Math.floor(got*100/total)+'%'}
+ var rd=r.body.getReader();
+ for(;;){var x=await rd.read();
+  if(x.value){buf=cat(buf,x.value);
+   if(!salt&&buf.length>=H){if(buf[0]!=72||buf[1]!=86||buf[2]!=69||buf[3]!=49)throw new Error('not an encrypted stream');salt=buf.slice(4,12);buf=buf.slice(H)}
+   while(salt&&buf.length>C+T){await open(buf.slice(0,C+T),false);buf=buf.slice(C+T)}}
+  if(x.done)break}
+ if(!salt||buf.length<T)throw new Error('the download ended early');
+ await open(buf,true);
+ if(w)await w.close();else{var l=document.createElement('a');l.href=URL.createObjectURL(new Blob(parts));l.download=name;document.body.appendChild(l);l.click();setTimeout(function(){URL.revokeObjectURL(l.href);l.remove()},60000)}
+ if(sz)sz.textContent='done'}
+})();
+</script>"""
+
+
+def render_listing(path, rows, e2e_page=False):
     esc = html.escape
     cur = unquote(path.split("?")[0])
     out = [f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
            f"<title>PasSend</title><style>{PAGE_CSS}</style>"
            f"<header>PasSend<small>{esc(cur)}</small></header>"]
+    if e2e_page:
+        out.append("<div id=e2e style='padding:10px 16px;color:#8b94a5;font-size:13px'></div>")
     if cur.strip("/"):
         parent = cur.rstrip("/").rsplit("/", 1)[0] + "/"
-        out.append(f"<a href='{quote(parent)}'><span class=n>⬆ ..</span></a>")
+        out.append(f"<a href='{quote(parent)}'{' data-dir=1' if e2e_page else ''}><span class=n>⬆ ..</span></a>")
     for href, is_dir, size in sorted(rows, key=lambda r: (not r[1], r[0].lower())):
         name = href.rstrip("/").rsplit("/", 1)[-1]
         link = quote(href if not is_dir else href.rstrip("/") + "/")
-        out.append(f"<a href='{link}'{'' if is_dir else ' download'}><span class=n>"
+        mark = (" data-dir=1" if is_dir else f" data-d='{link}'") if e2e_page else ("" if is_dir else " download")
+        out.append(f"<a href='{link}'{mark}><span class=n>"
                    f"{'📁' if is_dir else '📄'} {esc(name)}</span><span class=s>{'' if is_dir else human(size)}</span></a>")
     if len(out) == 1 or (len(out) == 2 and cur.strip("/")):
         out.append("<a><span class=n>(empty)</span></a>")
+    if e2e_page:
+        out.append(E2E_JS)
     return "".join(out).encode("utf-8")
 
 
@@ -840,6 +887,10 @@ class ShareProxy:
         self._llock = threading.RLock()
         self._handler = None
         self.visitor_header = "CF-Connecting-IP"   # set by the public-link provider in use
+        # Per-session end-to-end key. It is used ONLY for requests that arrive through the public tunnel; LAN
+        # requests are always plaintext. None when the 'cryptography' package is missing: tunnel file requests
+        # are then refused (503) instead of leaking plaintext.
+        self.e2e_key = e2e.new_key() if e2e.available() else None
 
     @property
     def httpd(self):
@@ -979,6 +1030,13 @@ class ShareProxy:
                             pass
                 return ip
 
+            def is_tunnel(self):
+                """True when this request came in through the public tunnel: cloudflared (or the SSH helper)
+                connects from this PC and its edge adds the visitor header. Direct LAN / hotspot connections come
+                from another address and never qualify, so they stay plaintext."""
+                return self.client_address[0] in ("127.0.0.1", "::1") and bool(
+                    self.headers.get(proxy.visitor_header or "CF-Connecting-IP"))
+
             def handle_any(self):
                 if getattr(self.server, "closing", False):        # this address was just switched off
                     return self._deny(503)
@@ -1040,7 +1098,7 @@ class ShareProxy:
                     if kids is None:
                         return self._deny(404)
                     base = unquote(path).rstrip("/") + "/"
-                    page = render_listing(path, [(base + n, d, s) for n, d, s, _ in kids])
+                    page = render_listing(path, [(base + n, d, s) for n, d, s, _ in kids], self.is_tunnel())
                     return self._send(200, "text/html; charset=utf-8", page)
                 inner = backends.get(node["root"])
                 if not inner:
@@ -1100,7 +1158,7 @@ class ShareProxy:
                         is_dir = prop is not None and prop.find("d:resourcetype/d:collection", ns) is not None
                         size = int((prop.findtext("d:getcontentlength", namespaces=ns) or 0) if prop is not None else 0)
                         rows.append((href, is_dir, size))
-                    page = render_listing(path, rows)
+                    page = render_listing(path, rows, self.is_tunnel())
                 except Exception:
                     return self._deny(502)
                 self.send_response(200)
@@ -1109,14 +1167,66 @@ class ShareProxy:
                 self.end_headers()
                 self.wfile.write(page)
 
+            def send_encrypted(self, ip, conn, r):
+                """Public-link file download: the body is sealed in 64 KiB AES-256-GCM chunks (see e2e.py), so
+                the plaintext never reaches the tunnel's edge. Progress is counted in plaintext bytes."""
+                try:
+                    clen = int(r.getheader("Content-Length"))
+                    first, total = 0, clen
+                    cr = r.getheader("Content-Range") or ""
+                    mm = re.match(r"bytes (\d+)-\d+/(\d+)", cr)
+                    if r.status == 206 and mm:
+                        first, total = int(mm.group(1)), int(mm.group(2))
+                    if first % e2e.CHUNK:
+                        raise ValueError("unaligned start")
+                except (TypeError, ValueError):
+                    conn.close()
+                    return self._deny(502)
+                self.send_response(200, "OK")
+                skip = HOP | {"content-length", "content-range", "date", "server", "accept-ranges", "content-type"}
+                for k, v in r.getheaders():
+                    if k.lower() not in skip:
+                        self.send_header(k, v)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(e2e.enc_length(clen)))
+                self.send_header(e2e.HDR_NAME, e2e.header_value(first, total))
+                self.end_headers()
+                rid = proxy.begin(ip, unquote(self.path.split("?")[0]).strip("/"), clen)
+                try:
+                    for i, piece in enumerate(e2e.encrypt_stream(proxy.e2e_key, r.read, clen, first)):
+                        if ip in proxy.blocked or getattr(self.server, "closing", False):
+                            break
+                        self.wfile.write(piece)
+                        if i:
+                            proxy.progress(ip, rid, len(piece) - e2e.TAG)
+                except OSError:
+                    pass
+                finally:
+                    proxy.end(ip, rid)
+                    conn.close()
+
             def forward(self, ip, inner=None, upstream_path=None):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n) if n else None
                 hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "host"}
+                enc, start = False, 0
+                if self.command == "GET" and self.is_tunnel() and not (upstream_path or self.path).split("?")[0].endswith("/"):
+                    if not proxy.e2e_key:
+                        return self._deny(503)                  # never serve a public-link file unencrypted
+                    enc = True
+                    m = re.fullmatch(r"bytes=(\d+)-", (self.headers.get("Range") or "").strip())
+                    hdrs = {k: v for k, v in hdrs.items() if k.lower() not in ("range", "if-range", "accept-encoding")}
+                    hdrs["Accept-Encoding"] = "identity"
+                    if m:                                       # resume: restart at the chunk boundary below the offset
+                        start = int(m.group(1)) // e2e.CHUNK * e2e.CHUNK
+                        if start:
+                            hdrs["Range"] = f"bytes={start}-"
                 try:
                     conn, r = self._upstream(self.command, upstream_path or self.path, hdrs, body, inner)
                 except Exception:
                     return self._deny(502)
+                if enc and r.status in (200, 206):
+                    return self.send_encrypted(ip, conn, r)
                 self.send_response(r.status, r.reason)
                 clen = r.getheader("Content-Length")
                 for k, v in r.getheaders():

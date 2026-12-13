@@ -135,6 +135,8 @@ public class ShareService extends Service {
         volatile String event = " ";
         volatile boolean stop;
         volatile Tunnel tunnel;                       // the public https link, when one was made
+        /** Per-session end-to-end key. Used only for requests that arrive through the public tunnel; LAN requests stay plaintext. */
+        final byte[] e2eKey = E2E.newKey();
         boolean wantLink;
 
         Live(String id, String name, String pin, int port, String host, String via, ArrayList<Store.Item> items) {
@@ -805,6 +807,9 @@ public class ShareService extends Service {
             viaLink = true;
             ip = fwd != null && fwd.length() <= 45 && fwd.matches("[0-9a-fA-F:.]+") ? fwd : "Public link";
         }
+        // Public tunnel request = cloudflared on this phone (loopback) carrying the edge's visitor header. Only these
+        // get end-to-end encryption; direct LAN / hotspot connections never do.
+        boolean tunnel = remote.isLoopbackAddress() && h.containsKey("cf-connecting-ip");
         if (l.blocked.contains(ip)) {
             reply(out, 403, "", "");
             return;
@@ -860,9 +865,9 @@ public class ShareService extends Service {
             if (n == null) {
                 reply(out, 404, "Not found", "");
             } else if (n.dir) {
-                reply(out, 200, listingPage(l, path, n), "Content-Type: text/html; charset=utf-8\r\n");
+                reply(out, 200, listingPage(l, path, n, tunnel), "Content-Type: text/html; charset=utf-8\r\n");
             } else {
-                download(l, c, s, out, method, n, h.get("range"), ip);
+                download(l, c, s, out, method, n, h.get("range"), ip, tunnel);
             }
             return;
         }
@@ -941,7 +946,27 @@ public class ShareService extends Service {
         reply(out, 207, x.toString(), "Content-Type: application/xml; charset=utf-8\r\n");
     }
 
-    private String listingPage(Live l, String path, Node n) {
+    private static volatile String e2eScript;
+
+    /** The page script that decrypts public-link downloads in a browser (assets/e2e.js). */
+    private String e2eScript() {
+        String js = e2eScript;
+        if (js == null) {
+            try (InputStream in = getAssets().open("e2e.js")) {
+                java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int k;
+                while ((k = in.read(buf)) > 0) b.write(buf, 0, k);
+                js = b.toString("UTF-8");
+            } catch (Exception e) {
+                js = "";
+            }
+            e2eScript = js;
+        }
+        return js;
+    }
+
+    private String listingPage(Live l, String path, Node n, boolean e2e) {
         StringBuilder b = new StringBuilder("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                 + "<title>PasSend</title><style>body{margin:0;background:#0d0f13;color:#e7eaf0;font:15px system-ui,sans-serif}"
                 + "header{padding:18px 16px;background:#12151b;border-bottom:1px solid #272d38;font-weight:600}"
@@ -949,10 +974,11 @@ public class ShareService extends Service {
                 + "a{display:flex;justify-content:space-between;gap:12px;padding:14px 16px;color:#e7eaf0;text-decoration:none;border-bottom:1px solid #1b2029}"
                 + "span.s{color:#8b94a5;white-space:nowrap}span.n{overflow-wrap:anywhere}</style><header>PasSend · ")
                 .append(xml(l.name)).append("<small>/").append(xml(path)).append("</small></header>");
+        if (e2e) b.append("<div id=e2e style='padding:10px 16px;color:#8b94a5;font-size:13px'></div>");
         if (!path.isEmpty()) {
             int k = path.lastIndexOf('/');
             String parent = k < 0 ? "/" : Net.encPath("/" + path.substring(0, k)) + "/";
-            b.append("<a href='").append(parent).append("'><span class=n>⬆ ..</span></a>");
+            b.append("<a href='").append(parent).append("'").append(e2e ? " data-dir=1" : "").append("><span class=n>⬆ ..</span></a>");
         }
         if (n.kids.isEmpty()) b.append("<a><span class=n>(empty)</span></a>");
         ArrayList<String> kids = new ArrayList<>(n.kids);
@@ -967,10 +993,12 @@ public class ShareService extends Service {
             Node k = idx.nodes.get(p);
             if (k == null) continue;
             String href = Net.encPath("/" + p) + (k.dir ? "/" : "");
-            b.append("<a href='").append(href).append("'").append(k.dir ? "" : " download").append("><span class=n>")
+            b.append("<a href='").append(href).append("'")
+                    .append(e2e ? (k.dir ? " data-dir=1" : " data-d='" + href + "'") : (k.dir ? "" : " download")).append("><span class=n>")
                     .append(k.dir ? "📁 " : "📄 ").append(xml(kid)).append("</span><span class=s>")
                     .append(k.dir ? "" : Store.human(Math.max(0, k.size))).append("</span></a>");
         }
+        if (e2e) b.append("<script>").append(e2eScript()).append("</script>");
         return b.toString();
     }
 
@@ -983,7 +1011,7 @@ public class ShareService extends Service {
         return n.size;
     }
 
-    private void download(Live l, Client c, Socket s, OutputStream out, String method, Node n, String range, String ip) throws Exception {
+    private void download(Live l, Client c, Socket s, OutputStream out, String method, Node n, String range, String ip, boolean tunnel) throws Exception {
         long size = sizeOf(n);
         try (AssetFileDescriptor probe = n.uri == null ? null : getContentResolver().openAssetFileDescriptor(n.uri, "r")) {
             if (probe == null) {
@@ -1015,12 +1043,24 @@ public class ShareService extends Service {
                 end = size - 1;
             }
         }
+        long encStart = 0;
+        if (tunnel) {
+            // Public link: the body is end-to-end encrypted in 64 KiB chunks (E2E.java). A resume restarts on the chunk
+            // boundary at or below the requested offset and is answered with a plain 200 + X-Handova-Enc (start/size).
+            boolean openRange = partial && range != null && range.trim().matches("bytes=\\d+-");
+            encStart = openRange ? start / E2E.CHUNK * E2E.CHUNK : 0;
+            start = encStart;
+            end = size - 1;
+            partial = false;
+        }
         long length = size > 0 ? end - start + 1 : -1;
         String fname = Net.encPath("/" + n.name).substring(1);
         StringBuilder hd = new StringBuilder(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
-        if (length >= 0) hd.append("Content-Length: ").append(length).append("\r\n");
+        if (length >= 0) hd.append("Content-Length: ").append(tunnel ? E2E.encLength(length) : length).append("\r\n");
         if (partial) hd.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(size).append("\r\n");
-        hd.append("Accept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''")
+        if (tunnel) hd.append(E2E.HEADER_NAME).append(": ").append(E2E.headerValue(encStart, Math.max(size, 0))).append("\r\n");
+        else hd.append("Accept-Ranges: bytes\r\n");
+        hd.append("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''")
                 .append(fname).append("\r\n");
         if (n.mtime > 0) hd.append("Last-Modified: ").append(rfc1123(n.mtime)).append("\r\n");
         hd.append("Connection: close\r\n\r\n");
@@ -1042,19 +1082,32 @@ public class ShareService extends Service {
                 if (k <= 0) break;
                 skip -= k;
             }
-            byte[] buf = new byte[65536];
-            long left = length >= 0 ? length : Long.MAX_VALUE;
-            int r;
-            while (left > 0 && (r = src.read(buf, 0, (int) Math.min(buf.length, left))) != -1) {
-                if (l.blocked.contains(ip) || l.stop) break;
-                out.write(buf, 0, r);
-                left -= r;
-                a.done += r;
-                c.bytes += r;
-                c.last = System.currentTimeMillis();
-                l.totalBytes += r;
+            if (tunnel) {
+                final Active act = a;
+                long sent = E2E.encryptTo(l.e2eKey, src, out, length, start, plain -> {
+                    if (l.blocked.contains(ip) || l.stop) return false;
+                    act.done += plain;
+                    c.bytes += plain;
+                    c.last = System.currentTimeMillis();
+                    l.totalBytes += plain;
+                    return true;
+                });
+                ok = length < 0 || sent >= length;
+            } else {
+                byte[] buf = new byte[65536];
+                long left = length >= 0 ? length : Long.MAX_VALUE;
+                int r;
+                while (left > 0 && (r = src.read(buf, 0, (int) Math.min(buf.length, left))) != -1) {
+                    if (l.blocked.contains(ip) || l.stop) break;
+                    out.write(buf, 0, r);
+                    left -= r;
+                    a.done += r;
+                    c.bytes += r;
+                    c.last = System.currentTimeMillis();
+                    l.totalBytes += r;
+                }
+                ok = left <= 0 || length < 0;
             }
-            ok = left <= 0 || length < 0;
             if (!ok) throw new IOException("The source item disappeared or changed during transfer");
             out.flush();
         } finally {

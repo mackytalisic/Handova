@@ -572,6 +572,7 @@ def main():
         cmd += ["--add-data", f"{windows_icon}{os.pathsep}{BUNDLE_ASSETS}"]
     cmd += ["--add-data", f"{os.path.join(assets_dir(), 'pas_send.png')}{os.pathsep}{BUNDLE_ASSETS}"]
     cmd += ["--add-data", f"{os.path.join(HERE, 'VERSION')}{os.pathsep}."]
+    cmd += ["--hidden-import", "cryptography.hazmat.primitives.ciphers.aead"]      # public-link end-to-end encryption
     if WIN:
         cmd += ["--hidden-import", "comtypes.persist"]
     if a.layout == "flat":

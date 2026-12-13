@@ -327,6 +327,7 @@ final class ReceivePage {
         int idx = -1;
         for (int i = 0; i < senders.size(); i++) if (senders.get(i).same(s)) idx = i;
         if (idx >= 0) {
+            if (s.key.isEmpty()) s.key = senders.get(idx).key;
             senders.set(idx, s);
         } else {
             senders.add(s);
