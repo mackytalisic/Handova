@@ -3,13 +3,19 @@ from .common import *
 
 # ---------------------------------------------------------------- progress panel (receiver)
 class ProgressPanel(ctk.CTkFrame):
-    def __init__(self, master, cancel_text, on_cancel):
+    def __init__(self, master, cancel_text, on_cancel, on_pause=None):
         super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=LINE)
         self.columnconfigure(0, weight=1)
         self.title = ctk.CTkLabel(self, text="Idle", anchor="w", font=F(14, True))
         self.title.grid(row=0, column=0, sticky="w", padx=18, pady=(14, 0))
-        self.cancel = button(self, cancel_text, on_cancel, "danger", 120, state="disabled")
-        self.cancel.grid(row=0, column=1, rowspan=2, padx=18, pady=(12, 0), sticky="e")
+        actions = ctk.CTkFrame(self, fg_color="transparent")
+        actions.grid(row=0, column=1, rowspan=2, padx=18, pady=(12, 0), sticky="e")
+        self.pause = None
+        if on_pause:                                       # optional Pause / Resume button (receiver only)
+            self.pause = button(actions, "⏸  Pause", on_pause, "ghost", 110, state="disabled")
+            self.pause.pack(side="left", padx=(0, 8))
+        self.cancel = button(actions, cancel_text, on_cancel, "danger", 120, state="disabled")
+        self.cancel.pack(side="left")
         self.bar = ctk.CTkProgressBar(self, height=8, progress_color=ACCENT, fg_color=CARD2)
         self.bar.set(0)
         self.bar.grid(row=1, column=0, sticky="ew", padx=18, pady=(10, 8))
@@ -24,11 +30,26 @@ class ProgressPanel(ctk.CTkFrame):
         self.stats.configure(text=" ")
         self.detail.configure(text=" ")
         self.cancel.configure(state="disabled")
+        if self.pause:
+            self.pause.configure(text="⏸  Pause", state="disabled")
 
     def begin(self, text):
         self.title.configure(text=text)
         self.bar.set(0)
         self.cancel.configure(state="normal")
+        if self.pause:
+            self.pause.configure(text="⏸  Pause", state="normal")
+
+    def pausing(self):
+        if self.pause:
+            self.pause.configure(text="Pausing…", state="disabled")
+
+    def paused(self, text):
+        """Show a paused transfer: keep the bar and numbers, offer Resume and Cancel."""
+        self.title.configure(text=text)
+        self.cancel.configure(state="normal")
+        if self.pause:
+            self.pause.configure(text="▶  Resume", state="normal")
 
     def update_stats(self, done, total, speed, eta, detail=" "):
         frac = min(1.0, done / total) if total else 0

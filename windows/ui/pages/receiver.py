@@ -5,7 +5,7 @@ from ..common import *
 from ..dialogs import AddSourceDialog, NearbyDialog
 from ..state import HIST
 from ..widgets import ProgressPanel
-from ...core.davclient import Cancel, Cancelled, DavClient, DavError
+from ...core.davclient import Cancel, Cancelled, DavClient, DavError, discard_partials
 from ...core.transfer import network_interfaces
 
 # ---------------------------------------------------------------- receiver page
@@ -83,6 +83,8 @@ class ReceiverPage(ctk.CTkFrame):
         self.sigs = {}                                   # folder path -> signature of the listing shown
         self.job, self.cancelled, self._sj = None, False, None
         self.working = False                             # a download (incl. its preparation) is running
+        self.paused = None                               # a paused / interrupted download that can be resumed
+        self._plan = None                                # what the running download is (saved when it pauses)
         self._watch_gen = 0                              # bumped to stop the live-update watcher
         self._refreshing = self._again = False
         self._indexing = self._reindex = False
@@ -149,9 +151,10 @@ class ReceiverPage(ctk.CTkFrame):
         self.dl_sel.pack(side="right")
         self._dest_label()
 
-        self.prog = ProgressPanel(self, "■  Cancel", self.cancel)
+        self.prog = ProgressPanel(self, "■  Cancel", self.cancel, self.toggle_pause)
         self.prog.pack(fill="x", pady=(12, 0))
         self._refresh_sources()
+        self._restore_paused()
 
     # ---- senders list
     def _refresh_sources(self):
@@ -576,21 +579,28 @@ class ReceiverPage(ctk.CTkFrame):
             return messagebox.showinfo(APP_NAME, "Connect to a sender first.")
         if self.working:
             return
+        if self.paused:
+            return messagebox.showinfo(APP_NAME, "A download is paused. Resume it or cancel it before starting another.",
+                                       parent=self.app)
         if everything:
             picks = [("", True, 0)]
         else:
             picks = [self.nodes[i] for i in self.tree.selection() if i in self.nodes]
             if not picks:
                 return messagebox.showinfo(APP_NAME, "Select files or folders to download.")
+        self._begin_job(picks, self.env, self.dest, dict(self.sources[self.cur]), False, [])
+
+    def _begin_job(self, picks, env, dest, src, resuming, files):
         self.working, self.cancelled = True, False
         self.job = Cancel()
+        self.paused = None
+        self._plan = {"src": src, "dest": dest, "picks": [list(p) for p in picks], "files": list(files)}
         self.dl_sel.configure(state="disabled")
         self.dl_all.configure(state="disabled")
-        self.prog.begin("Checking the files on the sender…")
-        threading.Thread(target=self._run, args=(picks, self.env, self.dest, dict(self.sources[self.cur])),
-                         daemon=True).start()
+        self.prog.begin("Resuming the download…" if resuming else "Checking the files on the sender…")
+        threading.Thread(target=self._run, args=(picks, env, dest, src, resuming), daemon=True).start()
 
-    def _run(self, picks, env, dest, src):
+    def _run(self, picks, env, dest, src, resuming=False):
         job = self.job
         files, missing = {}, []
         t0, done_bytes, total = time.time(), 0, 0
@@ -629,6 +639,7 @@ class ReceiverPage(ctk.CTkFrame):
                         missing.append(path)
             if self.cancelled:
                 raise Cancelled()
+            self._plan["files"] = list(files)
             if not files:
                 if missing:
                     ui(self._done, "Those files were moved or deleted on the sender — the list was refreshed.", False)
@@ -648,7 +659,10 @@ class ReceiverPage(ctk.CTkFrame):
                 ui(self.prog.update_stats, done, all_bytes, speed, eta, f"{count} of {len(files)} files   ·   {names}")
 
             done_bytes, errs, gone = env.download(files, dest, job, stats)
-            if not errs:
+            if job.interrupted and not gone:                 # link went down: keep the partial files for Resume
+                log("interrupted")
+                ui(self._paused, "Connection lost — download paused. Press Resume when the sender is reachable.")
+            elif not errs:
                 done_bytes = total
                 log("complete")
                 note = f"   ({len(missing)} item(s) skipped: moved or deleted on the sender)" if missing else ""
@@ -663,9 +677,17 @@ class ReceiverPage(ctk.CTkFrame):
                 else:
                     ui(self._done, "Failed: " + errs[-1], False)
         except Cancelled:
-            log("cancelled")
-            ui(self._done, "Cancelled", False)
+            if job.keep:                                     # Pause (or quitting): partial files are kept
+                log("interrupted")
+                ui(self._paused, "Download paused. Press Resume to continue where it stopped.")
+            else:
+                log("cancelled")
+                ui(self._done, "Cancelled", False)
         except Exception as e:
+            if resuming and not self.cancelled:              # sender still unreachable: stay resumable
+                ui(self._paused, f"Can't reach the sender yet ({str(e)[:100] or type(e).__name__}). "
+                                 "Check the connection, then press Resume.")
+                return
             log("cancelled" if self.cancelled else "failed")
             ui(self._done, "Cancelled" if self.cancelled else f"Failed: {e}", False)
 
@@ -673,9 +695,67 @@ class ReceiverPage(ctk.CTkFrame):
         if self.cur is not None:
             self._auto_refresh(self._watch_gen, self.cur, True)
 
+    # ---- pause / resume (partial files stay next to the destination and are continued with HTTP Range)
+    PAUSE_FILE = "paused-download.json"
+
+    def _save_paused(self):
+        try:
+            save_json(self.PAUSE_FILE, self._plan)
+        except Exception:
+            pass
+
+    def _clear_paused(self):
+        self.paused = self._plan = None
+        try:
+            os.remove(os.path.join(config_dir(), self.PAUSE_FILE))
+        except OSError:
+            pass
+
+    def _restore_paused(self):
+        """A download paused (or interrupted) before the app was closed can still be resumed."""
+        p = load_json(self.PAUSE_FILE, None)
+        if not (isinstance(p, dict) and isinstance(p.get("src"), dict) and isinstance(p.get("picks"), list)
+                and p.get("dest") and p["picks"]):
+            return
+        self.paused = self._plan = p
+        self.dl_sel.configure(state="disabled")
+        self.dl_all.configure(state="disabled")
+        n = len(p.get("files") or [])
+        self.prog.paused(f"Paused download{f' ({n} file(s))' if n else ''} to {p['dest']} — press Resume to continue")
+
+    def _paused(self, msg):
+        self.working = False
+        self.job = None
+        self.paused = self._plan
+        self._save_paused()
+        self.prog.paused(msg)
+
+    def toggle_pause(self):
+        if self.working and self.job and not self.cancelled:
+            self.prog.pausing()
+            self.job.set(keep=True)
+        elif self.paused and not self.working:
+            self.resume()
+
+    def resume(self):
+        p = self.paused
+        if not p:
+            return
+        # Use the sender's current details if it was edited meanwhile (its IP or PIN may have changed).
+        saved = p["src"]
+        same = [s for s in self.sources if s.get("name") == saved.get("name")]
+        src = dict(next((s for s in same if s.get("host") == saved.get("host")), same[0] if same else saved))
+        try:
+            picks = [tuple(x) for x in p["picks"]]
+            self._begin_job(picks, DavClient(src), p["dest"], src, True, p.get("files") or [])
+        except Exception as e:
+            self.paused = p
+            messagebox.showerror(APP_NAME, f"Can't resume this download: {e}", parent=self.app)
+
     def _done(self, msg, ok):
         self.working = False
         self.job = None
+        self._clear_paused()
         self.prog.idle(msg)
         if ok:
             self.prog.bar.set(1)
@@ -684,6 +764,19 @@ class ReceiverPage(ctk.CTkFrame):
         self.dl_all.configure(state="normal")
 
     def cancel(self):
+        if self.paused and not self.working:
+            if messagebox.askyesno(APP_NAME, "Cancel the paused download and delete its partial files?"):
+                p = self.paused
+                try:
+                    discard_partials(p.get("files") or [], p["dest"])
+                except Exception:
+                    pass
+                HIST.add("received", {"src": p["src"].get("name", ""), "host": p["src"].get("host", ""),
+                                      "items": [x[0] or "(everything)" for x in p["picks"]][:8],
+                                      "files": len(p.get("files") or []), "bytes": 0, "size": 0, "secs": 0,
+                                      "dest": p["dest"], "status": "cancelled"})
+                self._done("Cancelled", False)
+            return
         if not self.working:
             return
         if messagebox.askyesno(APP_NAME, "Cancel the download?"):
@@ -696,6 +789,10 @@ class ReceiverPage(ctk.CTkFrame):
 
     def shutdown(self):
         self._watch_gen += 1
-        self.cancelled = True
-        if self.job:
-            self.job.set()
+        if self.job and self._plan and not self.cancelled:   # quitting mid-download: keep it resumable
+            self._save_paused()
+            self.job.set(keep=True)
+        else:
+            self.cancelled = True
+            if self.job:
+                self.job.set()

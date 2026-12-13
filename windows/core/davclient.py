@@ -3,6 +3,7 @@ Receiver side (standard library only): lists a sender over WebDAV and downloads 
 Works with Windows and Android senders, on the local network or through an https public link.
 """
 import base64
+import json
 import http.client
 import os
 import re
@@ -21,6 +22,7 @@ CHUNK = 262144
 TRANSFERS = 4
 RETRIES = 3
 PARTIAL = ".handova-part"
+PART_META = PARTIAL + ".json"          # validator (ETag/size/date) that makes a partial file safe to resume
 _DAV = {"d": "DAV:"}
 
 
@@ -44,6 +46,8 @@ class Cancel:
 
     def __init__(self):
         self.event = threading.Event()
+        self.keep = False              # True = pause: stop now but keep partial files so they can be resumed
+        self.interrupted = set()       # files cut short by a lost connection (their partial data is kept)
         self._conns = set()
         self._lock = threading.Lock()
 
@@ -60,7 +64,8 @@ class Cancel:
         if self.event.is_set():
             raise Cancelled()
 
-    def set(self):
+    def set(self, keep=False):
+        self.keep = bool(keep)
         self.event.set()
         with self._lock:
             conns = list(self._conns)
@@ -81,6 +86,20 @@ def _windows_name(name):
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", name):
         name = "_" + name
     return name
+
+
+def discard_partials(files, dest):
+    """Delete the resumable partial files of `files` (a download that is cancelled while paused)."""
+    for rel in files:
+        try:
+            part = local_path(dest, rel) + PARTIAL
+        except DavError:
+            continue
+        for p in (part, local_path(dest, rel) + PART_META):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 def local_path(dest, rel):
@@ -213,8 +232,8 @@ class DavClient:
                 with lock:
                     state["errors"].append(f"{rel}: {e}")
                     state["missing"] |= status == 404
-                    if status in (401, 403, 429):
-                        state["abort"] = e
+                    if status in (401, 403, 429) or rel in cancel.interrupted:
+                        state["abort"] = e                # stop starting new files: the link is down
             finally:
                 with lock:
                     state["active"].pop(rel, None)
@@ -242,6 +261,25 @@ class DavClient:
         cancel.check()
         return state["bytes"], state["errors"], state["missing"]
 
+    @staticmethod
+    def _read_meta(meta):
+        try:
+            with open(meta, encoding="utf-8") as f:
+                m = json.load(f)
+            return m if isinstance(m, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _write_meta(meta, size, mtime, tag):
+        tmp = meta + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"size": size, "mtime": mtime, "tag": tag}, f)
+            os.replace(tmp, meta)
+        except OSError:
+            pass
+
     def _get(self, rel, info, dest, cancel, add):
         size, mtime = info
         target = local_path(dest, rel)
@@ -253,11 +291,24 @@ class DavClient:
         except OSError:
             pass
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        part = target + PARTIAL
+        part, meta = target + PARTIAL, target + PART_META
         url = "/" + quote(rel)
         have, tag, failures = 0, None, 0
+        finished = keep = False
         try:
-            open(part, "wb").close()                      # never resume a file left by an earlier run
+            # Resume a partial file from an earlier pause / lost connection, but only if the sender's file is
+            # still the one it was taken from (same size and date); otherwise start over.
+            m = self._read_meta(meta)
+            try:
+                psize = os.path.getsize(part)
+            except OSError:
+                psize = -1
+            if 0 < psize < size and m.get("size") == size and m.get("mtime") == mtime:
+                have, tag = psize, m.get("tag")
+                add(have)
+            else:
+                open(part, "wb").close()
+                self._write_meta(meta, size, mtime, None)
             while True:
                 cancel.check()
                 before = have
@@ -275,6 +326,7 @@ class DavClient:
                                 tag = None
                                 raise OSError("the file changed while downloading")
                         tag = new_tag
+                        self._write_meta(meta, size, mtime, tag)
                         length = r.getheader("Content-Length")
                         expect = have + int(length) if length is not None else None
                         with open(part, "r+b") as f:
@@ -299,13 +351,18 @@ class DavClient:
                     cancel.check()
                     failures = 1 if have > before else failures + 1
                     if failures >= RETRIES:
+                        keep = True                       # connection lost: keep the partial file for Resume
+                        cancel.interrupted.add(rel)
                         raise DavError(str(e) or type(e).__name__)
                     cancel.event.wait(failures)
             os.replace(part, target)
+            finished = True
             if mtime:
                 os.utime(target, (mtime, mtime))
         finally:
-            try:
-                os.remove(part)
-            except OSError:
-                pass
+            if finished or not (keep or (cancel.keep and cancel.event.is_set())):
+                for p in (part, meta, meta + ".tmp"):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
