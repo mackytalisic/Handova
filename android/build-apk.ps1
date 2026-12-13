@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 $androidDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sdkDir = Join-Path $androidDir 'sdk'
 $gradle = Join-Path $androidDir 'gradlew.bat'
-if (-not (Test-Path $gradle)) { throw "Gradle wrapper not found. See README-ANDROID.md." }
-if (-not (Test-Path (Join-Path $sdkDir 'platforms\android-35\android.jar'))) { throw "Android SDK platform 35 is missing. See README-ANDROID.md." }
+if (-not (Test-Path $gradle)) { throw "Gradle wrapper not found. See 'Build the Android app' in README.md." }
+if (-not (Test-Path (Join-Path $sdkDir 'platforms\android-35\android.jar'))) { throw "Android SDK platform 35 is missing. See 'Build the Android app' in README.md." }
 if (-not $env:JAVA_HOME -or $env:JAVA_HOME -match 'jdk-26') {
     $compatibleJava = Get-ChildItem 'C:\Program Files\Java\jdk-21*','C:\Program Files\Eclipse Adoptium\jdk-21*' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($compatibleJava) { $env:JAVA_HOME = $compatibleJava.FullName }
