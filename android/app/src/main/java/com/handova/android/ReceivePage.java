@@ -93,9 +93,14 @@ final class ReceivePage {
     private View sendersActions, actionsBox, progressBox;
     private View editBtn, refreshBtn, removeBtn;
     private EditText search;
+    private android.widget.Switch autoSwitch;
     private TextView progTitle, progStats, progDetail;
     private Ui.BarView progBar;
-    private TextView cancelBtn;
+    private TextView cancelBtn, pauseBtn, clearQueueBtn, minQueueBtn;
+    private boolean queueMin;
+    private LinearLayout queueBox, queueRows;
+    private String queueSig = "";
+    private boolean pauseShown;
 
     private final BaseAdapter adapter = new BaseAdapter() {
         @Override public int getCount() {
@@ -186,6 +191,15 @@ final class ReceivePage {
         routeText = Ui.text(a, "", 12, Ui.MUTED, false);
         routeText.setVisibility(View.GONE);
         filesBox.addView(routeText, Ui.margins(Ui.lp(-1, -2), a, 2, 6, 0, 0));
+        autoSwitch = Ui.toggle(a, "Auto refresh the file list", Store.autoRefresh(a), (b, on) -> {
+            Store.setAutoRefresh(a, on);
+            if (on) {
+                if (visible) startWatch();
+            } else {
+                watchGen++;                  // stops the live-update loop; the refresh button still reloads on demand
+            }
+        });
+        filesBox.addView(autoSwitch, Ui.margins(Ui.lp(-1, -2), a, 2, 8, 2, 0));
         search = Ui.field(a, "Search every file on the sender…", "");
         search.setCompoundDrawables(Ui.icon(a, R.drawable.ic_search, Ui.MUTED, 18), null, null, null);
         search.setCompoundDrawablePadding(Ui.dp(a, 10));
@@ -252,15 +266,23 @@ final class ReceivePage {
         actions.addView(btns);
         actionsBox = actions;
 
-        // busy: progress
+        // busy: progress, pause/cancel and the queue
         LinearLayout prog = Ui.vertical(a);
         LinearLayout pt = Ui.horizontal(a);
+        pt.setGravity(Gravity.CENTER_VERTICAL);
         progTitle = Ui.oneLine(a, "Idle", 14, Ui.TEXT, true);
         pt.addView(progTitle, Ui.weight(1));
+        pauseBtn = Ui.button(a, "Pause", R.drawable.ic_pause, Ui.GHOST, v -> {
+            if (Downloader.S.paused) Downloader.resume();
+            else Downloader.pause();
+        });
+        pauseBtn.setMinHeight(Ui.dp(a, 38));
+        pt.addView(pauseBtn, Ui.margins(Ui.lp(-2, -2), a, 10, 0, 0, 0));
         cancelBtn = Ui.button(a, "Cancel", R.drawable.ic_stop, Ui.DANGER_KIND, v -> Ui.confirm(a, "Cancel the download?",
-                "Files already saved stay on your phone.", "Cancel download", true, Downloader::cancel));
+                Downloader.S.queued > 0 ? "Files already saved stay on your phone. The next download in the queue starts right away."
+                        : "Files already saved stay on your phone.", "Cancel download", true, Downloader::cancel));
         cancelBtn.setMinHeight(Ui.dp(a, 38));
-        pt.addView(cancelBtn, Ui.margins(Ui.lp(-2, -2), a, 10, 0, 0, 0));
+        pt.addView(cancelBtn, Ui.margins(Ui.lp(-2, -2), a, 8, 0, 0, 0));
         prog.addView(pt);
         progBar = Ui.bar(a);
         prog.addView(progBar, Ui.margins(Ui.lp(-1, Ui.dp(a, 6)), a, 0, 12, 0, 10));
@@ -268,11 +290,35 @@ final class ReceivePage {
         prog.addView(progStats);
         progDetail = Ui.oneLine(a, " ", 12, Ui.MUTED, false);
         prog.addView(progDetail, Ui.margins(Ui.lp(-1, -2), a, 0, 4, 0, 0));
+
+        // queue panel: waiting downloads, each can be cancelled
+        queueBox = Ui.vertical(a);
+        queueBox.setPadding(Ui.dp(a, 12), Ui.dp(a, 8), Ui.dp(a, 4), Ui.dp(a, 8));
+        queueBox.setBackground(Ui.ripple(a, Ui.CARD2, 12, Ui.LINE));
+        LinearLayout qh = Ui.horizontal(a);
+        qh.setGravity(Gravity.CENTER_VERTICAL);
+        TextView qt = Ui.text(a, "Queue", 13, Ui.TEXT, true);
+        qt.setOnClickListener(v -> toggleQueueMin());
+        qh.addView(qt, Ui.weight(1));
+        minQueueBtn = Ui.button(a, "Minimize", 0, Ui.FLAT, v -> toggleQueueMin());
+        minQueueBtn.setMinHeight(Ui.dp(a, 32));
+        qh.addView(minQueueBtn, Ui.lp(-2, -2));
+        clearQueueBtn = Ui.button(a, "Clear all", 0, Ui.FLAT, v -> Ui.confirm(a, "Clear the queue?",
+                "The download that is running keeps going.", "Clear queue", true, Downloader::clearQueue));
+        clearQueueBtn.setMinHeight(Ui.dp(a, 32));
+        qh.addView(clearQueueBtn, Ui.lp(-2, -2));
+        queueBox.addView(qh);
+        queueRows = Ui.vertical(a);
+        queueBox.addView(queueRows);
+        prog.addView(queueBox, Ui.margins(Ui.lp(-1, -2), a, 0, 10, 0, 0));
+        queueBox.setVisibility(View.GONE);
         progressBox = prog;
         prog.setVisibility(View.GONE);
 
-        holder.addView(actions);
-        holder.addView(prog);
+        LinearLayout stack = Ui.vertical(a);
+        stack.addView(prog, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
+        stack.addView(actions);
+        holder.addView(stack);
         bar.addView(holder);
         return bar;
     }
@@ -461,6 +507,7 @@ final class ReceivePage {
 
     // ------------------------------------------------------------------ live updates
     private void startWatch() {
+        if (!Store.autoRefresh(a)) return;
         if (cur < 0 || status.length <= cur || status[cur] != 2) return;
         watchGen++;
         final int wg = watchGen, g = gen;
@@ -843,9 +890,12 @@ final class ReceivePage {
         boolean any = false;
         for (Row r : rows) if (r.type == T_ENTRY) any = true;
         selAllBtn.setVisibility(any ? View.VISIBLE : View.GONE);
-        dlSel.setText(n == 0 ? "Download selected" : "Download selected (" + n + ")");
-        Ui.enable(dlSel, n > 0 && !Downloader.S.active);
-        Ui.enable(dlAll, !Downloader.S.active);
+        boolean busy = Downloader.S.active;
+        dlSel.setText(n == 0 ? (busy ? "Queue selected" : "Download selected")
+                : (busy ? "Queue selected (" : "Download selected (") + n + ")");
+        dlAll.setText(busy ? "Queue all" : "Download all");
+        Ui.enable(dlSel, n > 0);
+        Ui.enable(dlAll, true);
     }
 
     private View rowView(final Row r) {
@@ -968,7 +1018,6 @@ final class ReceivePage {
             Ui.toast(a, "Connect to a sender first");
             return;
         }
-        if (Downloader.S.active) return;
         final ArrayList<Downloader.Pick> picks = new ArrayList<>();
         if (!everything) {
             for (Map.Entry<String, Boolean> e : selected.entrySet()) picks.add(new Downloader.Pick(e.getKey(), e.getValue()));
@@ -979,7 +1028,12 @@ final class ReceivePage {
         }
         final Store.Sender s = senders.get(cur);
         a.withNotifications(() -> {
-            Downloader.start(a, s, picks, everything, Store.destination(a));
+            boolean now = Downloader.start(a, s, picks, everything, Store.destination(a));
+            if (!now) Ui.toast(a, "Added to the queue");
+            if (!everything) {
+                selected.clear();
+                adapter.notifyDataSetChanged();
+            }
             updateProgress();
         });
     }
@@ -990,12 +1044,19 @@ final class ReceivePage {
         Downloader.State st = Downloader.S;
         boolean active = st.active;
         progressBox.setVisibility(active ? View.VISIBLE : View.GONE);
-        actionsBox.setVisibility(active ? View.GONE : View.VISIBLE);
         if (active) {
-            progTitle.setText(st.sender.isEmpty() ? st.title : st.title);
+            progTitle.setText(st.paused ? "Paused · " + st.title : st.title);
             progBar.set(st.frac);
             progStats.setText(st.stats);
             progDetail.setText(st.detail);
+            if (st.paused != pauseShown) {
+                pauseShown = st.paused;
+                pauseBtn.setText(pauseShown ? "Resume" : "Pause");
+                pauseBtn.setCompoundDrawables(Ui.icon(a, pauseShown ? R.drawable.ic_play : R.drawable.ic_pause, Ui.TEXT, 18), null, null, null);
+            }
+            renderQueue();
+        } else {
+            queueSig = "";
         }
         String t = st.title;
         boolean showResult = !active && !t.equals("Idle") && !t.startsWith("Checking") && !t.startsWith("Downloading");
@@ -1005,6 +1066,45 @@ final class ReceivePage {
             resultLine.setTextColor(st.ok ? Ui.OK : (t.startsWith("Cancelled") ? Ui.MUTED : Ui.BAD));
         }
         updateSelection();
+    }
+
+    private void toggleQueueMin() {
+        queueMin = !queueMin;
+        applyQueueMin();
+    }
+
+    /** Minimized: only the "Queue (n)" header stays; the rows and Clear all are hidden. */
+    private void applyQueueMin() {
+        queueRows.setVisibility(queueMin ? View.GONE : View.VISIBLE);
+        clearQueueBtn.setVisibility(queueMin ? View.GONE : View.VISIBLE);
+        minQueueBtn.setText(queueMin ? "Show" : "Minimize");
+    }
+
+    /** Rebuilds the queue panel only when the waiting list changed. */
+    private void renderQueue() {
+        final List<Downloader.Job> jobs = Downloader.queued();
+        StringBuilder sig = new StringBuilder();
+        for (Downloader.Job j : jobs) sig.append(j.id).append(',');
+        if (sig.toString().equals(queueSig)) return;
+        queueSig = sig.toString();
+        queueRows.removeAllViews();
+        queueBox.setVisibility(jobs.isEmpty() ? View.GONE : View.VISIBLE);
+        ((TextView) ((LinearLayout) queueBox.getChildAt(0)).getChildAt(0)).setText("Queue (" + jobs.size() + ")");
+        applyQueueMin();
+        int shown = Math.min(jobs.size(), 4);
+        for (int i = 0; i < shown; i++) {
+            final Downloader.Job j = jobs.get(i);
+            LinearLayout row = Ui.horizontal(a);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = Ui.oneLine(a, (i + 1) + ".  " + j.label + "  ·  " + j.sender.name, 13, Ui.MUTED, false);
+            row.addView(name, Ui.weight(1));
+            row.addView(Ui.iconButton(a, R.drawable.ic_close, Ui.MUTED, v -> Downloader.removeQueued(j.id)), Ui.lp(Ui.dp(a, 40), Ui.dp(a, 40)));
+            queueRows.addView(row);
+        }
+        if (jobs.size() > shown) {
+            queueRows.addView(Ui.text(a, "+ " + (jobs.size() - shown) + " more waiting", 12, Ui.MUTED, false),
+                    Ui.margins(Ui.lp(-2, -2), a, 0, 2, 0, 6));
+        }
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -1022,7 +1122,7 @@ final class ReceivePage {
         } else if (cur >= 0 && status.length > cur && status[cur] == 2) {
             startWatch();
             long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastShowRefresh > 4000) {       // quick tab switching must not re-list the sender each time
+            if (now - lastShowRefresh > 4000 && Store.autoRefresh(a)) {       // quick tab switching must not re-list the sender each time
                 lastShowRefresh = now;
                 refresh(gen, true);
             }

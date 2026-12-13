@@ -321,6 +321,19 @@ final class Ui {
         return b;
     }
 
+    /** Labelled on/off switch row. */
+    static android.widget.Switch toggle(Context c, String label, boolean on, android.widget.CompoundButton.OnCheckedChangeListener l) {
+        android.widget.Switch sw = new android.widget.Switch(c);
+        sw.setText(label);
+        sw.setTextSize(13);
+        sw.setTextColor(TEXT);
+        sw.setTypeface(medium());
+        sw.setMinHeight(dp(c, 40));
+        sw.setChecked(on);
+        if (l != null) sw.setOnCheckedChangeListener(l);
+        return sw;
+    }
+
     // ------------------------------------------------------------ bottom sheet
     static class Sheet {
         final Dialog dialog;

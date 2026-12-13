@@ -241,6 +241,24 @@ final class Store {
         prefs(c).edit().putString("destination", u == null ? "" : u.toString()).apply();
     }
 
+    /** End-to-end encryption of public (Cloudflare) links. On by default. */
+    static boolean publicE2e(Context c) {
+        return prefs(c).getBoolean("public_e2e", true);
+    }
+
+    static void setPublicE2e(Context c, boolean on) {
+        prefs(c).edit().putBoolean("public_e2e", on).apply();
+    }
+
+    /** Receive page keeps the file list up to date by itself. On by default. */
+    static boolean autoRefresh(Context c) {
+        return prefs(c).getBoolean("auto_refresh", true);
+    }
+
+    static void setAutoRefresh(Context c, boolean on) {
+        prefs(c).edit().putBoolean("auto_refresh", on).apply();
+    }
+
     static int pinLength(Context c) {
         return prefs(c).getInt("pin_len", 6);
     }

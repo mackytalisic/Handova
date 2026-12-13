@@ -133,7 +133,7 @@ class DavClient:
             conn.sock.settimeout(timeout)
             if cancel:
                 cancel.add(conn)
-            h = {"Authorization": self.auth, "Accept-Encoding": "identity", "User-Agent": "Handova"}
+            h = {"Authorization": self.auth, "Accept-Encoding": "identity", "User-Agent": "PasSend"}
             h.update(headers)
             conn.request(method, path, headers=h)
             return conn, conn.getresponse()

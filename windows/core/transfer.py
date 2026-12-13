@@ -891,6 +891,9 @@ class ShareProxy:
         # requests are always plaintext. None when the 'cryptography' package is missing: tunnel file requests
         # are then refused (503) instead of leaking plaintext.
         self.e2e_key = e2e.new_key() if e2e.available() else None
+        # Settings "public_e2e" (default on). Off = tunnel requests are served like LAN ones (plain over https).
+        # True until Share.start applies the setting, so a request that races the start is never sent in plaintext.
+        self.e2e_enabled = True
 
     @property
     def httpd(self):
@@ -1034,7 +1037,7 @@ class ShareProxy:
                 """True when this request came in through the public tunnel: cloudflared (or the SSH helper)
                 connects from this PC and its edge adds the visitor header. Direct LAN / hotspot connections come
                 from another address and never qualify, so they stay plaintext."""
-                return self.client_address[0] in ("127.0.0.1", "::1") and bool(
+                return proxy.e2e_enabled and self.client_address[0] in ("127.0.0.1", "::1") and bool(
                     self.headers.get(proxy.visitor_header or "CF-Connecting-IP"))
 
             def handle_any(self):
@@ -1413,8 +1416,9 @@ class ShareWatcher:
 class Share:
     """One port + one PIN + its own list of files/folders.  Start several Shares for several ports."""
 
-    def __init__(self, items, port, pin, on_event=None, dufs=None, on_transfer=None, name="", on_change=None):
+    def __init__(self, items, port, pin, on_event=None, dufs=None, on_transfer=None, name="", on_change=None, e2e=True):
         self.items, self.port, self.pin = list(items), port, pin
+        self.e2e = bool(e2e)                              # encrypt public-link downloads end to end (LAN is never encrypted)
         self.name = name
         self.on_event = on_event
         self.on_transfer = on_transfer
@@ -1469,6 +1473,7 @@ class Share:
                                     watcher=self.watcher, label=self.name, tree=tree, backends=backends,
                                     inner_auth="Basic " + base64.b64encode(f"{AUTH_USER}:{secret}".encode()).decode()
                                     ).start(binds)
+            self.proxy.e2e_enabled = self.e2e
             if self._stopped:                             # stop() came in while the proxy was starting
                 raise RuntimeError("Sharing was stopped before it finished starting.")
         except OSError as e:

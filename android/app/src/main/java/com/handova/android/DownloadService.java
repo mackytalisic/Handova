@@ -14,12 +14,17 @@ import android.os.IBinder;
 /** Keeps downloads alive while the app is in the background and shows their progress in the notification shade. */
 public class DownloadService extends Service {
     static final String ACTION_CANCEL = "com.handova.android.CANCEL_DOWNLOAD";
+    static final String ACTION_PAUSE = "com.handova.android.PAUSE_DOWNLOAD";
     static final int NOTE = 414, DONE_NOTE = 415;
     static final String CHANNEL = "handova_downloads";
     private boolean running;
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         if (i != null && ACTION_CANCEL.equals(i.getAction())) Downloader.cancel();
+        else if (i != null && ACTION_PAUSE.equals(i.getAction())) {
+            if (Downloader.S.paused) Downloader.resume();
+            else Downloader.pause();
+        }
         Notification n = note("Preparing download…", 0, true, true);
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(NOTE, n);
@@ -36,6 +41,7 @@ public class DownloadService extends Service {
             while (Downloader.S.active) {
                 int pct = (int) (Downloader.S.frac * 100);
                 String text = Downloader.S.stats.trim().isEmpty() ? Downloader.S.title : Downloader.S.stats;
+                if (Downloader.S.queued > 0) text += "  ·  " + Downloader.S.queued + " queued";
                 nm.notify(NOTE, note(text, pct, false, true));
                 Thread.sleep(1000);
             }
@@ -64,6 +70,11 @@ public class DownloadService extends Service {
             b.setProgress(100, pct, indeterminate);
             PendingIntent cancel = PendingIntent.getService(this, 3, new Intent(this, DownloadService.class).setAction(ACTION_CANCEL),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent pause = PendingIntent.getService(this, 4, new Intent(this, DownloadService.class).setAction(ACTION_PAUSE),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            boolean paused = Downloader.S.paused;
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(this,
+                    paused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause), paused ? "Resume" : "Pause", pause).build());
             b.addAction(new Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                     "Cancel", cancel).build());
         }

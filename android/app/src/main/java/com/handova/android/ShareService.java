@@ -137,6 +137,8 @@ public class ShareService extends Service {
         volatile Tunnel tunnel;                       // the public https link, when one was made
         /** Per-session end-to-end key. Used only for requests that arrive through the public tunnel; LAN requests stay plaintext. */
         final byte[] e2eKey = E2E.newKey();
+        /** Whether public-link requests are encrypted (Store.publicE2e when the link was made). Off = plaintext over https only. */
+        volatile boolean e2e = true;
         boolean wantLink;
 
         Live(String id, String name, String pin, int port, String host, String via, ArrayList<Store.Item> items) {
@@ -182,6 +184,7 @@ public class ShareService extends Service {
         Tunnel old = l.tunnel;
         if (old != null && (old.state() == Tunnel.STARTING || old.state() == Tunnel.ON)) return;
         if (old != null) old.stop();
+        l.e2e = Store.publicE2e(c);
         Tunnel t = new Tunnel(c, l.port);
         l.tunnel = t;
         t.start();
@@ -809,7 +812,7 @@ public class ShareService extends Service {
         }
         // Public tunnel request = cloudflared on this phone (loopback) carrying the edge's visitor header. Only these
         // get end-to-end encryption; direct LAN / hotspot connections never do.
-        boolean tunnel = remote.isLoopbackAddress() && h.containsKey("cf-connecting-ip");
+        boolean tunnel = remote.isLoopbackAddress() && h.containsKey("cf-connecting-ip") && l.e2e;
         if (l.blocked.contains(ip)) {
             reply(out, 403, "", "");
             return;

@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Downloads files and folders from a sender into Downloads or a folder the user picked. One download runs at a time. */
+/** Downloads files and folders from a sender into Downloads or a folder the user picked. One download runs at a time; more wait in a queue. */
 final class Downloader {
     private Downloader() {}
 
@@ -48,7 +48,8 @@ final class Downloader {
 
     /** What the UI shows. All fields are written by the worker thread and read by the UI. */
     static class State {
-        volatile boolean active, cancelled, ok;
+        volatile boolean active, cancelled, ok, paused;
+        volatile int queued;
         volatile String title = "Idle", stats = " ", detail = " ", sender = "";
         volatile float frac;
     }
@@ -63,30 +64,123 @@ final class Downloader {
         if (r != null) MAIN.post(r);
     }
 
-    static void cancel() {
-        S.cancelled = true;
+    /** A download waiting its turn. Everything it needs is captured when it is queued. */
+    static class Job {
+        final long id;
+        final Store.Sender sender;
+        final List<Pick> picks;
+        final boolean everything;
+        final Uri tree;
+        final String label;
+
+        Job(long id, Store.Sender sender, List<Pick> picks, boolean everything, Uri tree) {
+            this.id = id;
+            this.sender = sender;
+            this.picks = picks;
+            this.everything = everything;
+            this.tree = tree;
+            String first = picks.isEmpty() ? "" : picks.get(0).path;
+            int k = first.lastIndexOf('/');
+            String name = k < 0 ? first : first.substring(k + 1);
+            if (everything) label = "Everything";
+            else if (picks.size() == 1) label = name.isEmpty() ? "Everything" : name;
+            else label = name + " + " + (picks.size() - 1) + " more";
+        }
     }
 
-    static boolean start(final Context ctx, final Store.Sender sender, final List<Pick> picks, final boolean everything, final Uri tree) {
-        synchronized (S) {
-            if (S.active) return false;
-            S.active = true;
-            S.cancelled = false;
-            S.ok = false;
-            S.frac = 0;
-            S.title = "Checking the files on the sender…";
-            S.stats = " ";
-            S.detail = " ";
-            S.sender = sender.name;
+    private static final ArrayList<Job> QUEUE = new ArrayList<>();
+    private static long nextId = 1;
+
+    /** Cancels the running download. The next queued one then starts by itself. */
+    static void cancel() {
+        S.cancelled = true;
+        S.paused = false;
+    }
+
+    static void pause() {
+        if (S.active && !S.cancelled) {
+            S.paused = true;
+            changed();
         }
+    }
+
+    static void resume() {
+        S.paused = false;
+        changed();
+    }
+
+    /** Waiting downloads, oldest first (a copy that is safe to read on the UI thread). */
+    static List<Job> queued() {
+        synchronized (S) {
+            return new ArrayList<>(QUEUE);
+        }
+    }
+
+    /** Cancels one waiting download. */
+    static void removeQueued(long id) {
+        synchronized (S) {
+            for (int i = 0; i < QUEUE.size(); i++) {
+                if (QUEUE.get(i).id == id) {
+                    QUEUE.remove(i);
+                    break;
+                }
+            }
+            S.queued = QUEUE.size();
+        }
+        changed();
+    }
+
+    static void clearQueue() {
+        synchronized (S) {
+            QUEUE.clear();
+            S.queued = 0;
+        }
+        changed();
+    }
+
+    /** Starts the download now, or queues it behind the one that is running. Returns true when it started immediately. */
+    static boolean start(final Context ctx, final Store.Sender sender, final List<Pick> picks, final boolean everything, final Uri tree) {
         final Context app = ctx.getApplicationContext();
+        Job started = null;
+        synchronized (S) {
+            Job job = new Job(nextId++, sender, new ArrayList<>(picks), everything, tree);
+            if (S.active) {
+                QUEUE.add(job);
+                S.queued = QUEUE.size();
+            } else {
+                begin(job);
+                started = job;
+            }
+        }
+        if (started == null) {
+            changed();
+            return false;
+        }
         try {
             app.startForegroundService(new Intent(app, DownloadService.class));
         } catch (Exception ignored) {
         }
         changed();
-        new Thread(() -> run(app, sender, picks, everything, tree), "fb-download").start();
+        launch(app, started);
         return true;
+    }
+
+    /** Marks the state as running this job. Caller holds the lock on S. */
+    private static void begin(Job j) {
+        S.active = true;
+        S.cancelled = false;
+        S.paused = false;
+        S.ok = false;
+        S.frac = 0;
+        S.title = "Checking the files on the sender…";
+        S.stats = " ";
+        S.detail = " ";
+        S.sender = j.sender.name;
+        S.queued = QUEUE.size();
+    }
+
+    private static void launch(final Context app, final Job j) {
+        new Thread(() -> run(app, j.sender, j.picks, j.everything, j.tree), "fb-download").start();
     }
 
     // ------------------------------------------------------------------ destination writers
@@ -268,6 +362,19 @@ final class Downloader {
         }
     }
 
+    /** Blocks while paused. Returns false when the download was cancelled (so the caller must stop). */
+    private static boolean waitIfPaused() {
+        while (S.paused && !S.cancelled) {
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return !S.cancelled;
+    }
+
     private static String mime(String name) {
         int k = name.lastIndexOf('.');
         if (k > 0 && k < name.length() - 1) {
@@ -350,7 +457,7 @@ final class Downloader {
             final Store.Sender snd = sender;
             for (final Map.Entry<String, Long> f : files.entrySet()) {
                 pool.execute(() -> {
-                    if (S.cancelled) return;
+                    if (!waitIfPaused()) return;
                     String rel = f.getKey();
                     String shortName = rel.substring(rel.lastIndexOf('/') + 1);
                     current.put(rel, shortName);
@@ -390,8 +497,13 @@ final class Downloader {
                 double eta = speed > 1 ? (total - b) / speed : -1;
                 float frac = total > 0 ? Math.min(1f, (float) b / total) : 0f;
                 S.frac = frac;
-                S.stats = String.format(Locale.US, "%.1f%%    %s / %s    ↓ %s/s    ETA %s", frac * 100, Store.human(b), Store.human(total),
-                        Store.human((long) speed), Store.eta(eta));
+                if (S.paused) {
+                    speed = 0;
+                    S.stats = String.format(Locale.US, "Paused    %.1f%%    %s / %s", frac * 100, Store.human(b), Store.human(total));
+                } else {
+                    S.stats = String.format(Locale.US, "%.1f%%    %s / %s    ↓ %s/s    ETA %s", frac * 100, Store.human(b), Store.human(total),
+                            Store.human((long) speed), Store.eta(eta));
+                }
                 StringBuilder names = new StringBuilder();
                 int n = 0;
                 for (String s : current.values()) {
@@ -463,7 +575,7 @@ final class Downloader {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) > 0) {
-                        if (S.cancelled) throw new IOException("cancelled");
+                        if (!waitIfPaused()) throw new IOException("cancelled");
                         os.write(buf, 0, n);
                         done.addAndGet(n);
                         mine += n;
@@ -501,12 +613,26 @@ final class Downloader {
             }
         } catch (Exception ignored) {
         }
-        S.title = message;
-        S.ok = ok;
-        S.frac = ok ? 1f : S.frac;
-        S.stats = " ";
-        S.detail = " ";
-        S.active = false;
+        Job next;
+        synchronized (S) {
+            S.title = message;
+            S.ok = ok;
+            S.frac = ok ? 1f : S.frac;
+            S.stats = " ";
+            S.detail = " ";
+            next = QUEUE.isEmpty() ? null : QUEUE.remove(0);
+            if (next != null) begin(next);     // stays active: the notification and the UI never see a gap
+            else {
+                S.paused = false;
+                S.queued = 0;
+                S.active = false;
+            }
+        }
+        if (next != null && status.equals("failed")) {
+            final String note = sender.name + ": " + message;
+            MAIN.post(() -> Ui.toast(ctx, note));
+        }
         changed();
+        if (next != null) launch(ctx, next);
     }
 }

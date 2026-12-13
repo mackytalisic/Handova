@@ -144,6 +144,11 @@ class ReceiverPage(ctk.CTkFrame):
         self.conn.pack(side="left")
         self.search = entry(top, width=230, placeholder_text="🔍  Search files…")
         self.search.pack(side="right")
+        self.auto_switch = ctk.CTkSwitch(top, text="Auto refresh", font=F(12), progress_color=ACCENT, width=110,
+                                         command=self._toggle_auto)
+        if self.app.settings.get("auto_refresh", True) is not False:
+            self.auto_switch.select()
+        self.auto_switch.pack(side="right", padx=(0, 12))
         self.search.bind("<KeyRelease>", self.on_search)
         self.route_info = ctk.CTkLabel(right, text="", anchor="w", text_color=MUTED, font=F(12), wraplength=760)
         self.route_info.pack(fill="x", padx=PAD, pady=(0, 6))
@@ -445,8 +450,19 @@ class ReceiverPage(ctk.CTkFrame):
                 self._do_search()
 
     # ---- live updates: the sender pushes "something changed", then we re-list what is on screen
+    def _toggle_auto(self):
+        on = bool(self.auto_switch.get())
+        self.app.settings["auto_refresh"] = on
+        save_json("settings.json", self.app.settings)
+        if on and self.cur is not None and self.env is not None:
+            self._start_watch(self.cur)
+        elif not on:
+            self._watch_gen += 1                             # stops the watcher; Refresh still reloads on demand
+
     def _start_watch(self, idx):
         self._watch_gen += 1
+        if self.app.settings.get("auto_refresh", True) is False:
+            return
         threading.Thread(target=self._watch, args=(self._watch_gen, idx, dict(self.sources[idx])), daemon=True).start()
 
     def _watch(self, gen, idx, s):

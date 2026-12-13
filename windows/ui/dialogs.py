@@ -272,7 +272,7 @@ class QRShowDialog(Dialog):
             self.caption.configure(text=f"{where}\nUser: {AUTH_USER}   Password (PIN): {self.pin}")
 
     def save(self):
-        p = filedialog.asksaveasfilename(defaultextension=".png", initialfile="handova-qr.png",
+        p = filedialog.asksaveasfilename(defaultextension=".png", initialfile="passend-qr.png",
                                          filetypes=[("PNG", "*.png")], parent=self)
         if p:
             self.pil.save(p)
@@ -1121,6 +1121,7 @@ class ShareOptionsDialog(Dialog):
         n = len(ifaces)
         super().__init__(app, "Start sharing", 600, min(720, 262 + 84 * (max(1, n) + 1)))
         self.on_ok, self.rows, self.link_row = on_ok, [], None
+        self._app = app
         self.heading(f"Where should “{share_name}” be available?",
                      f"Port {port}. Pick one address, several, or all. Devices can only connect through the "
                      "addresses you switch on, and you can stop or enable each one later.", 552)
@@ -1135,6 +1136,11 @@ class ShareOptionsDialog(Dialog):
         self.label("Anyone who has an address AND the PIN can download. Connections on your network are not encrypted; "
                    "the public link is encrypted (https) between visitors and the link service.",
                    text_color=MUTED, font=F(12), wraplength=552, justify="left").pack(side="bottom", anchor="w", padx=DLG_PAD)
+        self.e2e_switch = ctk.CTkSwitch(self, text="End-to-end encrypt the public link (recommended)", font=F(13),
+                                        progress_color=ACCENT)
+        if app.settings.get("public_e2e", True) is not False:
+            self.e2e_switch.select()
+        self.e2e_switch.pack(side="bottom", anchor="w", padx=DLG_PAD, pady=(0, 6))
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", padx=DLG_PAD, pady=(0, 4))
@@ -1178,6 +1184,8 @@ class ShareOptionsDialog(Dialog):
     def go(self):
         ips = [r.key for r in self.rows if r.selected]
         link, remember = self.link_row.selected, bool(self.remember.get())
+        self._app.settings["public_e2e"] = bool(self.e2e_switch.get())
+        save_json("settings.json", self._app.settings)
         self.destroy()
         self.on_ok(ips, link, remember)
 
@@ -1273,6 +1281,11 @@ class SharingDetailsDialog(Dialog):
             ctk.CTkLabel(extras, text="Tailscale (optional, encrypted, works across networks) isn't installed.",
                          font=F(12), text_color=MUTED).pack(anchor="w", padx=6)
             button(extras, "Install Tailscale", self._install_ts, "ghost", 150).pack(anchor="w", padx=6, pady=4)
+        self.e2e_switch = ctk.CTkSwitch(extras, text="End-to-end encrypt public links (applies at once; the link stays the same)",
+                                        font=F(12), progress_color=ACCENT, command=self._set_e2e)
+        if self.page.app.settings.get("public_e2e", True) is not False:
+            self.e2e_switch.select()
+        self.e2e_switch.pack(anchor="w", padx=6, pady=(6, 2))
         if self.page.app.settings.get("share_ask") is False:
             button(extras, "Ask me how to share next time", self._ask_again, "flat", 240).pack(anchor="w", padx=6)
 
@@ -1282,6 +1295,19 @@ class SharingDetailsDialog(Dialog):
             netsetup.install_tailscale()
         except Exception as e:
             show_error(self.app, str(e), owner=self)
+
+    def _set_e2e(self):
+        on = bool(self.e2e_switch.get())
+        self.page.app.settings["public_e2e"] = on
+        save_json("settings.json", self.page.app.settings)
+        for c in self.page.cfgs:                          # live shares follow at once: no restart, same address / link
+            live = c.live
+            if live is not None:
+                live.e2e = on
+                if live.proxy is not None:
+                    live.proxy.e2e_enabled = on           # the next request decides; downloads in flight finish as they are
+                self.page._status_changed(c)
+        self._sig = None
 
     def _ask_again(self):
         self.page.app.settings["share_ask"] = True

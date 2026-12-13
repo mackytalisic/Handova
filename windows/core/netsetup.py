@@ -211,7 +211,7 @@ def download(url, dest, progress=None, timeout=60):
     progress(done_bytes, total_bytes_or_0) is called while it runs. Uses the system proxy settings."""
     part = dest + ".part"
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "Handova"})
+    req = urllib.request.Request(url, headers={"User-Agent": "PasSend"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
@@ -237,7 +237,7 @@ def download(url, dest, progress=None, timeout=60):
 
 
 def _fetch_text(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": "Handova"})
+    req = urllib.request.Request(url, headers={"User-Agent": "PasSend"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
@@ -328,7 +328,7 @@ def _dufs_asset_suffix():
 
 
 def install_dufs(progress=None):
-    """Download the official dufs release from GitHub into Handova's portable bin folder.
+    """Download the official dufs release from GitHub into PasSend's portable bin folder.
     -> (path, version_text, checksum_verified). Raises InstallError with a readable message."""
     suffix = _dufs_asset_suffix()
     tmp = tempfile.mkdtemp(prefix="handova-dufs-")
@@ -470,7 +470,7 @@ def soap(control_url, service, action, args=None, timeout=5):
 class RouterMapping:
     """Opens (and later removes) one TCP port forward on the router. Same open()/close() shape as before."""
 
-    # A renewable 2-hour lease first: if Handova is killed or the PC crashes, the router drops the
+    # A renewable 2-hour lease first: if PasSend is killed or the PC crashes, the router drops the
     # forward by itself instead of leaving the port open forever. Routers that only accept
     # permanent mappings (UPnP error 725) get a permanent one, which close() removes.
     LEASES = (7200, 0)
@@ -590,7 +590,7 @@ def check_reachable(ip, port, timeout=8):
     """Is `port` open from the internet? -> (True|False|None, detail). None = couldn't confirm."""
     try:
         data = json.loads(_http(f"https://ifconfig.co/port/{port}", headers={"Accept": "application/json",
-                                                                           "User-Agent": "Handova"},
+                                                                           "User-Agent": "PasSend"},
                                 timeout=timeout))
         if data.get("reachable") is True:
             return True, "An outside server connected to your share successfully."
@@ -617,7 +617,7 @@ def verify_url(url, tries=8, wait=2.5, timeout=8):
         # through a proxy can never confirm the link with a proxy-less request (the link itself may be fine).
         for via_proxy in (False, True):
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Handova"})
+                req = urllib.request.Request(url, headers={"User-Agent": "PasSend"})
                 opener = urllib.request.build_opener() if via_proxy else _NO_PROXY
                 with opener.open(req, timeout=timeout) as r:
                     r.read(1)
@@ -771,7 +771,7 @@ class _ProcessTunnel:
 
 class QuickTunnel(_ProcessTunnel):
     """Free https://xxxx.trycloudflare.com link that forwards to the local share. No router, no account,
-    works behind CGNAT. cloudflared is downloaded once into Handova's portable bin folder."""
+    works behind CGNAT. cloudflared is downloaded once into PasSend's portable bin folder."""
 
     BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
     NAME = "cloudflared"
@@ -862,7 +862,7 @@ class QuickTunnel(_ProcessTunnel):
 
     @classmethod
     def reap_orphans(cls):
-        """Stop cloudflared copies left behind by an earlier Handova that was killed. Only touches OUR copy."""
+        """Stop cloudflared copies left behind by an earlier PasSend that was killed. Only touches OUR copy."""
         try:
             import psutil
         except Exception:
@@ -891,7 +891,7 @@ class SshTunnel(_ProcessTunnel):
 
     @classmethod
     def known_hosts(cls):
-        return os.path.join(config_dir(), "tunnel_known_hosts").replace("\\", "/")   # Handova's own file
+        return os.path.join(config_dir(), "tunnel_known_hosts").replace("\\", "/")   # PasSend's own file
 
     @classmethod
     def find(cls):
@@ -925,7 +925,7 @@ class SshTunnel(_ProcessTunnel):
 
     @classmethod
     def reap_orphans(cls):
-        """Stop ssh tunnels left behind by an earlier Handova. Only ours: they carry our known_hosts file."""
+        """Stop ssh tunnels left behind by an earlier PasSend. Only ours: they carry our known_hosts file."""
         try:
             import psutil
         except Exception:

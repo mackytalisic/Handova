@@ -541,7 +541,7 @@ class SenderPage(ctk.CTkFrame):
         main = mine if mine in ips else (ips[0] if ips else "")
         share = Share(items, c.port, c.pin, on_event=lambda k, ip, c=c: ui(self._event, c, k, ip), dufs=state.DUFS,
                       on_transfer=lambda ip, name, done, total, c=c: self._transfer(c, ip, name, done, total),
-                      name=c.name)
+                      name=c.name, e2e=self.app.settings.get("public_e2e", True) is not False)
 
         c.pending = share                                       # lets shutdown() stop a share that is still starting
 
@@ -636,11 +636,13 @@ class SenderPage(ctk.CTkFrame):
         if r is not None:
             tun = r.steps["tunnel"]
             url = r.tunnel_url or ""
+            e2e_on = not (c.live and c.live.proxy and not c.live.proxy.e2e_enabled)
             working = r.running and tun.state == "run"
             if working:
                 note = tun.detail or "Creating the link…"
             elif url and tun.state == "ok":
-                note = "Live · end-to-end encrypted https link, works from any network"
+                note = ("Live · end-to-end encrypted https link, works from any network" if e2e_on
+                        else "Live · https link (not end-to-end encrypted), works from any network")
             elif url:
                 note = "Created · not confirmed from this PC yet, checking again automatically. You can copy it now."
             elif tun.state == "fail":
@@ -648,7 +650,7 @@ class SenderPage(ctk.CTkFrame):
             else:
                 note = "Stopped · switch on to create a free https link"
             px = c.live.proxy if c.live else None
-            secret = e2e.with_key(url, px.e2e_key) if (url and px and px.e2e_key) else url     # key rides in #fragment only
+            secret = e2e.with_key(url, px.e2e_key) if (url and px and px.e2e_key and e2e_on) else url     # key rides in #fragment only
             out.append(dict(key="link", kind="link", label="Public link", value=url or "No link yet", secret=secret, host="",
                             on=bool(url) or working, busy=working, err="", ready=bool(url) and tun.state in ("ok", "warn"),
                             good=bool(url) and tun.state == "ok", note=note))
