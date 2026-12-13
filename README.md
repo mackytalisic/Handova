@@ -6,7 +6,7 @@ Receiver QR pairing reads image files and clipboard images with Pillow and pyzba
 
 ## Version
 
-Current prerelease: `v1.0.0-rc.1`. The first stable release is planned as `v1.0.0`.
+Current stable release: `v1.0.0`.
 
 ## Repository layout
 
