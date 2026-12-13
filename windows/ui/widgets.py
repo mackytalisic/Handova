@@ -4,25 +4,25 @@ from .common import *
 # ---------------------------------------------------------------- progress panel (receiver)
 class ProgressPanel(ctk.CTkFrame):
     def __init__(self, master, cancel_text, on_cancel, on_pause=None):
-        super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=LINE)
+        super().__init__(master, fg_color=CARD, corner_radius=R_CARD, border_width=1, border_color=LINE)
         self.columnconfigure(0, weight=1)
-        self.title = ctk.CTkLabel(self, text="Idle", anchor="w", font=F(14, True))
-        self.title.grid(row=0, column=0, sticky="w", padx=18, pady=(14, 0))
+        self.title = ctk.CTkLabel(self, text="Idle", anchor="w", font=F(15, True))
+        self.title.grid(row=0, column=0, sticky="w", padx=PAD, pady=(12, 0))
         actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=0, column=1, rowspan=2, padx=18, pady=(12, 0), sticky="e")
+        actions.grid(row=0, column=1, rowspan=2, padx=PAD, pady=(12, 0), sticky="e")
         self.pause = None
         if on_pause:                                       # optional Pause / Resume button (receiver only)
             self.pause = button(actions, "⏸  Pause", on_pause, "ghost", 110, state="disabled")
             self.pause.pack(side="left", padx=(0, 8))
         self.cancel = button(actions, cancel_text, on_cancel, "danger", 120, state="disabled")
         self.cancel.pack(side="left")
-        self.bar = ctk.CTkProgressBar(self, height=8, progress_color=ACCENT, fg_color=CARD2)
+        self.bar = ctk.CTkProgressBar(self, height=8)
         self.bar.set(0)
-        self.bar.grid(row=1, column=0, sticky="ew", padx=18, pady=(10, 8))
+        self.bar.grid(row=1, column=0, sticky="ew", padx=PAD, pady=(10, 8))
         self.stats = ctk.CTkLabel(self, text=" ", anchor="w", font=F(12), text_color=TEXT)
-        self.stats.grid(row=2, column=0, columnspan=2, sticky="w", padx=18)
+        self.stats.grid(row=2, column=0, columnspan=2, sticky="w", padx=PAD)
         self.detail = ctk.CTkLabel(self, text=" ", anchor="w", font=F(12), text_color=MUTED)
-        self.detail.grid(row=3, column=0, columnspan=2, sticky="w", padx=18, pady=(0, 14))
+        self.detail.grid(row=3, column=0, columnspan=2, sticky="w", padx=PAD, pady=(0, 12))
 
     def idle(self, text="Idle"):
         self.title.configure(text=text)
@@ -80,7 +80,7 @@ class Badge(ctk.CTkLabel):
 
     def __init__(self, master, kind="other", text=None, bg=CARD2, **kw):
         self._bg = bg
-        super().__init__(master, text="", corner_radius=7, font=F(11, True), height=22, **kw)
+        super().__init__(master, text="", corner_radius=7, font=F(12), height=22, **kw)
         self.set_kind(kind, text)
 
     def set_kind(self, kind, text=None):

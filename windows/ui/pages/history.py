@@ -26,11 +26,9 @@ class HistoryPage(ctk.CTkFrame):
         self.rows = {"sent": [], "received": []}
         self.panels = {}
         self._seen = -1
-        ctk.CTkLabel(self, text="History", font=F(26, True)).pack(anchor="w")
-        ctk.CTkLabel(self, text="Everything you sent and received, saved on this PC.", text_color=MUTED,
-                     font=F(13)).pack(anchor="w", pady=(0, 12))
-        self.seg = ctk.CTkSegmentedButton(self, values=["Sent", "Received"], command=self.switch, height=34,
-                                          selected_color=ACCENT, unselected_color=CARD2, fg_color=CARD2)
+        page_header(self, "History", "Everything you sent and received, saved on this PC.")
+        self.seg = ctk.CTkSegmentedButton(self, values=["Sent", "Received"], command=self.switch, height=CTL_H,
+                                          font=F(13))
         self.seg.set("Sent")
         self.seg.pack(anchor="w", pady=(0, 12))
         for kind in ("sent", "received"):
@@ -41,10 +39,10 @@ class HistoryPage(ctk.CTkFrame):
     def _panel(self, kind):
         box = card(self)
         top = ctk.CTkFrame(box, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(14, 8))
+        top.pack(fill="x", padx=PAD, pady=(12, 8))
         count = ctk.CTkLabel(top, text="", text_color=MUTED, font=F(12))
         count.pack(side="left")
-        button(top, "🗑  Clear history", lambda k=kind: self.clear(k), "danger", 140).pack(side="right")
+        button(top, "Clear history", lambda k=kind: self.clear(k), "danger", 120).pack(side="right")
         if kind == "received":
             button(top, "Open folder", self.open_folder, "ghost", 110).pack(side="right", padx=8)
         spec = self.SPEC[kind]
@@ -56,7 +54,7 @@ class HistoryPage(ctk.CTkFrame):
             tree.column(c, width=w, anchor=a, stretch=(c in ("file", "what")))
         for tag, col in (("ok", TEXT), ("warn", WARN), ("bad", BAD), ("none", MUTED)):
             tree.tag_configure(tag, foreground=col)
-        f.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        f.pack(fill="both", expand=True, padx=PAD, pady=(0, PAD))
         return {"box": box, "tree": tree, "ph": ph, "count": count}
 
     def switch(self, v):

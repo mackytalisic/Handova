@@ -92,6 +92,7 @@ class Dialog(ctk.CTkToplevel):
         # Tk maps a Toplevel as part of its creation. Withdraw immediately so the
         # operating system cannot paint the blank/native frame while CTk builds it.
         self.withdraw()
+        dark_titlebar(self)
         self._fb_reveal_after_paint = os.name == "nt"
         if self._fb_reveal_after_paint:
             # Keep the native window fully transparent during its first mapped
@@ -208,27 +209,42 @@ class Dialog(ctk.CTkToplevel):
         return ctk.CTkLabel(self, text=text, anchor="w", font=kw.pop("font", F(13)),
                             text_color=kw.pop("text_color", TEXT), **kw)
 
+    def heading(self, title, subtitle=None, wrap=480):
+        """Dialog title plus an optional muted line under it. Returns the subtitle label (or None)."""
+        self.label(title, font=F(18, True), wraplength=wrap, justify="left").pack(
+            anchor="w", padx=DLG_PAD, pady=(18, 2 if subtitle is not None else 12))
+        if subtitle is None:
+            return None
+        sub = self.label(subtitle, text_color=MUTED, wraplength=wrap, justify="left")
+        sub.pack(anchor="w", padx=DLG_PAD, pady=(0, 12))
+        return sub
+
+    def footer(self):
+        """The action row pinned to the bottom. Pack it before the body so it can never be pushed out of view.
+        Convention: main action on the far right, Cancel beside it, secondary tools on the left."""
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", fill="x", padx=DLG_PAD, pady=16)
+        return row
+
 
 class QRShowDialog(Dialog):
     def __init__(self, app, host, port, pin, name="", url=""):
         super().__init__(app, "Share with QR", 420, 600)
         self.host, self.port, self.pin, self.url = host, port, pin, url
         self.name = name or socket.gethostname()
-        self.label("Scan to connect", font=F(18, True)).pack(anchor="w", padx=24, pady=(20, 2))
-        self.label("Open Handova ▸ Receive ▸ QR on the other device,\nor use the phone-browser code.",
-                   text_color=MUTED, justify="left").pack(anchor="w", padx=24)
+        self.heading("Scan to connect", "Open Handova ▸ Receive ▸ Scan QR on the other device, "
+                     "or use the phone-browser code.", 372)
         self.seg = ctk.CTkSegmentedButton(self, values=["Handova app", "Phone browser"], command=self.render,
-                                          selected_color=ACCENT, unselected_color=CARD2, fg_color=CARD2)
+                                          height=CTL_H, font=F(13))
         self.seg.set("Phone browser" if url else "Handova app")
-        self.seg.pack(padx=24, pady=14, fill="x")
+        self.seg.pack(padx=DLG_PAD, pady=(0, 12), fill="x")
         self.img = ctk.CTkLabel(self, text="")
         self.img.pack(pady=4)
         self.caption = self.label("", text_color=MUTED, justify="center", wraplength=360)
         self.caption.pack(pady=(8, 0))
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(pady=16)
-        button(row, "💾 Save image", self.save, "ghost", 130).pack(side="left", padx=4)
-        button(row, "Close", self.destroy, "primary", 100).pack(side="left", padx=4)
+        row = self.footer()
+        button(row, "Save image", self.save, "ghost", 120).pack(side="left")
+        button(row, "Close", self.destroy, "primary", 100).pack(side="right")
         self.render("Phone browser" if url else "Handova app")
 
     def payload(self, mode):
@@ -264,20 +280,17 @@ class TailscaleDialog(Dialog):
         super().__init__(app, "Tailscale devices", 580, 520, owner=owner)
         self.on_pick = on_pick
         self.found = {}
-        self.label("Devices on your Tailscale account", font=F(16, True)).pack(anchor="w", padx=22, pady=(18, 0))
-        self.status = self.label("Loading…", text_color=MUTED, wraplength=520, justify="left")
-        self.status.pack(anchor="w", padx=22, pady=(0, 8))
+        self.status = self.heading("Devices on your Tailscale account", "Loading…", 532)
         # the button row is packed BEFORE the list so it can never be pushed out of view
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(side="bottom", fill="x", padx=22, pady=16)
+        row = self.footer()
         button(row, "Use selected", self.use, "primary", 130).pack(side="right")
-        button(row, "↻ Refresh", self.load, "ghost", 100).pack(side="right", padx=8)
-        button(row, "Cancel", self.destroy, "flat", 70).pack(side="left")
+        button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
+        button(row, "↻  Refresh", self.load, "ghost", 100).pack(side="left")
         f, self.tree, self.ph = make_tree(self, ("dev", "os", "state"), "", show="headings", selectmode="browse")
         for c, t, w in (("dev", "Device", 250), ("os", "OS", 80), ("state", "Status", 170)):
             self.tree.heading(c, text=t, anchor="w")
             self.tree.column(c, width=w, anchor="w")
-        f.pack(fill="both", expand=True, padx=22)
+        f.pack(fill="both", expand=True, padx=DLG_PAD)
         self.tree.bind("<Double-1>", lambda e: self.use())
         self.load()
 
@@ -343,24 +356,21 @@ class NearbyDialog(Dialog):
     def __init__(self, app, on_pick, owner=None):
         super().__init__(app, "Nearby senders", 580, 560, owner=owner)
         self.on_pick = on_pick
-        self.label("Find senders on this network", font=F(16, True)).pack(anchor="w", padx=22, pady=(18, 0))
-        self.status = self.label("Scanning…", text_color=MUTED, wraplength=520, justify="left")
-        self.status.pack(anchor="w", padx=22, pady=(0, 6))
-        self.bar = ctk.CTkProgressBar(self, height=6, progress_color=ACCENT, fg_color=CARD2)
+        self.status = self.heading("Find senders on this network", "Scanning…", 532)
+        self.bar = ctk.CTkProgressBar(self, height=6)
         self.bar.set(0)
-        self.bar.pack(fill="x", padx=22, pady=(0, 8))
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(side="bottom", fill="x", padx=22, pady=16)
+        self.bar.pack(fill="x", padx=DLG_PAD, pady=(0, 10))
+        row = self.footer()
         button(row, "Use selected", self.use, "primary", 130).pack(side="right")
-        button(row, "↻ Scan again", self.scan, "ghost", 120).pack(side="right", padx=8)
-        button(row, "Cancel", self.destroy, "flat", 70).pack(side="left")
-        self.hint = self.label("", text_color=MUTED, wraplength=520, justify="left")
-        self.hint.pack(side="bottom", anchor="w", padx=22)
+        button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
+        button(row, "↻  Scan again", self.scan, "ghost", 120).pack(side="left")
+        self.hint = self.label("", text_color=MUTED, wraplength=532, justify="left")
+        self.hint.pack(side="bottom", anchor="w", padx=DLG_PAD)
         f, self.tree, self.ph = make_tree(self, ("name", "addr", "net"), "", show="headings", selectmode="browse")
         for c, t, w in (("name", "Device", 190), ("addr", "Address", 170), ("net", "Network", 150)):
             self.tree.heading(c, text=t, anchor="w")
             self.tree.column(c, width=w, anchor="w")
-        f.pack(fill="both", expand=True, padx=22, pady=(0, 6))
+        f.pack(fill="both", expand=True, padx=DLG_PAD, pady=(0, 6))
         self.tree.bind("<Double-1>", lambda e: self.use())
         self.scan()
 
@@ -411,20 +421,18 @@ class AddSourceDialog(Dialog):
         title = "Edit sender" if editing else "Add sender"
         super().__init__(app, title, 540, 700, owner=owner)
         self.on_ok = on_ok
-        self.label(title, font=F(18, True)).pack(anchor="w", padx=26, pady=(20, 2))
-        self.label("Scan a QR code, find a sender nearby, or edit the details below.",
-                   text_color=MUTED).pack(anchor="w", padx=26)
+        self.heading(title, "Scan a QR code, find a sender nearby, or type the details below.", 492)
         row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=26, pady=14)
-        button(row, "🖼 Image", self.import_img, "ghost", 90).pack(side="left")
-        button(row, "📋 Paste", self.paste_img, "ghost", 90).pack(side="left", padx=6)
-        button(row, "📡 Nearby", self.nearby, "ghost", 100).pack(side="left")
-        button(row, "Tailscale", self.ts, "ghost", 100).pack(side="left", padx=6)
+        row.pack(fill="x", padx=DLG_PAD, pady=(0, 10))
+        sources = (("Image file", self.import_img), ("Paste", self.paste_img), ("Nearby", self.nearby),
+                   ("Tailscale", self.ts))
+        for i, (text, cmd) in enumerate(sources):
+            row.columnconfigure(i, weight=1, uniform="source")
+            button(row, text, cmd, "ghost", 60).grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0))
         cam = ctk.CTkFrame(self, fg_color="transparent")
-        cam.pack(fill="x", padx=26, pady=(0, 4))
-        self.camera_menu = ctk.CTkOptionMenu(cam, values=["Searching for cameras…"], height=34, font=F(12),
-                                             fg_color=CARD2, button_color=LINE, button_hover_color=ACCENT,
-                                             text_color=TEXT, dynamic_resizing=False)
+        cam.pack(fill="x", padx=DLG_PAD, pady=(0, 4))
+        self.camera_menu = ctk.CTkOptionMenu(cam, values=["Searching for cameras…"], height=CTL_H,
+                                             font=F(13), dynamic_resizing=False)
         self.camera_menu.pack(side="left", fill="x", expand=True)
         self.camera_menu.configure(state="disabled")
         self.camera_scan_btn = button(cam, "Scan", self.scan, "ghost", 64)
@@ -433,27 +441,27 @@ class AddSourceDialog(Dialog):
         self.camera_stop_btn = button(cam, "Stop", self.stop_camera, "flat", 56)
         self.camera_stop_btn.pack(side="left", padx=(4, 0))
         self.camera_stop_btn.configure(state="disabled")
-        self.camera_view = ctk.CTkLabel(self, text="", width=224, height=168, fg_color=CARD2, corner_radius=8)
-        self.camera_status = ctk.CTkLabel(self, text="Searching for cameras…", text_color=MUTED, font=F(11), anchor="w")
-        self.camera_status.pack(fill="x", padx=26, pady=(0, 4))
+        self.camera_view = ctk.CTkLabel(self, text="", width=224, height=168, fg_color=CARD2, corner_radius=R_CTL)
+        self.camera_status = ctk.CTkLabel(self, text="Searching for cameras…", text_color=MUTED, font=F(12), anchor="w")
+        self.camera_status.pack(fill="x", padx=DLG_PAD, pady=(0, 6))
         self._camera = None
         self._camera_names = []
         self._camera_frame_pending = False
         self._camera_cancelled = False
         self.bind("<Destroy>", self._camera_destroyed, add="+")
         self._load_cameras()
-        self.label("Address  (ip:port)").pack(anchor="w", padx=26)
+        self.label("Address  (ip:port)").pack(anchor="w", padx=DLG_PAD)
         self.addr = entry(self, placeholder_text=f"192.168.1.20:{DEFAULT_PORT}")
-        self.addr.pack(fill="x", padx=26, pady=(2, 10))
-        self.label("PIN").pack(anchor="w", padx=26)
+        self.addr.pack(fill="x", padx=DLG_PAD, pady=(2, 10))
+        self.label("PIN").pack(anchor="w", padx=DLG_PAD)
         self.pin = entry(self)
-        self.pin.pack(fill="x", padx=26, pady=(2, 10))
+        self.pin.pack(fill="x", padx=DLG_PAD, pady=(2, 10))
         if pin:
             self.pin.insert(0, pin)
-        self.label("Name  (optional)").pack(anchor="w", padx=26)
+        self.label("Name  (optional)").pack(anchor="w", padx=DLG_PAD)
         self.name = entry(self)
-        self.name.pack(fill="x", padx=26, pady=(2, 14))
-        button(self, "Save changes" if editing else "Add sender", self.ok, "primary").pack(fill="x", padx=26)
+        self.name.pack(fill="x", padx=DLG_PAD, pady=(2, 16))
+        button(self, "Save changes" if editing else "Add sender", self.ok, "primary").pack(fill="x", padx=DLG_PAD)
         if addr:
             self.addr.insert(0, addr)
         if name:
@@ -486,7 +494,7 @@ class AddSourceDialog(Dialog):
         if not names:
             self.camera_menu.configure(values=["No camera found"])
             self.camera_menu.set("No camera found")
-            self.camera_status.configure(text="No camera found. Plug in or start a virtual/phone camera, or use Image/Paste.",
+            self.camera_status.configure(text="No camera found. Plug in or start a virtual/phone camera, or use Image file or Paste.",
                                          text_color=WARN)
             return
         seen, labels = {}, []
@@ -629,18 +637,15 @@ class CloseDialog(Dialog):
     def __init__(self, app, busy, on_choice):
         super().__init__(app, "Close Handova", 440, 270)
         self.on_choice = on_choice
-        self.label("Keep running in the background?", font=F(17, True)).pack(anchor="w", padx=26, pady=(22, 4))
         msg = ("Sharing and downloads keep going from the system tray." if busy
                else "Handova can wait in the system tray, ready to share.")
-        self.label(msg, text_color=MUTED, wraplength=380, justify="left").pack(anchor="w", padx=26)
-        self.remember = ctk.CTkCheckBox(self, text="Remember my choice", font=F(12), text_color=MUTED,
-                                        fg_color=ACCENT, border_color=LINE)
-        self.remember.pack(anchor="w", padx=26, pady=16)
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=26)
-        button(row, "Run in background", lambda: self.pick("tray"), "primary", 160).pack(side="left")
-        button(row, "Quit", lambda: self.pick("quit"), "danger", 80).pack(side="left", padx=8)
-        button(row, "Cancel", self.destroy, "flat", 70).pack(side="right")
+        row = self.footer()
+        button(row, "Run in background", lambda: self.pick("tray"), "primary", 160).pack(side="right")
+        button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
+        button(row, "Quit", lambda: self.pick("quit"), "danger", 80).pack(side="left")
+        self.heading("Keep running in the background?", msg, 392)
+        self.remember = ctk.CTkCheckBox(self, text="Remember my choice", font=F(13), text_color=MUTED)
+        self.remember.pack(anchor="w", padx=DLG_PAD)
 
     def pick(self, c):
         r = bool(self.remember.get())
@@ -651,9 +656,10 @@ class CloseDialog(Dialog):
 class SettingsDialog(Dialog):
     def __init__(self, app):
         super().__init__(app, "Settings", 620, 720)
-        button(self, "Close", self.destroy, "ghost", 100).pack(side="bottom", pady=16)
-        body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE)
-        body.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        button(self.footer(), "Close", self.destroy, "primary", 100).pack(side="right")
+        self.heading("Settings")
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=(8, 6))
 
         def lab(text, **kw):
             py = kw.pop("pady", 0)
@@ -662,20 +668,23 @@ class SettingsDialog(Dialog):
             l.pack(anchor="w", fill="x", padx=16, pady=py)
             return l
 
-        lab("Settings", font=F(20, True), pady=(6, 10))
+        def section(text, first=False):
+            if not first:
+                ctk.CTkFrame(body, height=1, fg_color=LINE, corner_radius=0).pack(fill="x", padx=16, pady=(0, 14))
+            lab(text, font=F(15, True), pady=(0, 2))
 
         # -- background behaviour
-        lab("When I close the window", font=F(14, True))
-        self.close = ctk.CTkOptionMenu(body, values=["Ask every time", "Run in background", "Quit"], fg_color=CARD2,
-                                       button_color=LINE, button_hover_color="#3a4252", command=self.set_close, width=220)
+        section("When I close the window", first=True)
+        self.close = ctk.CTkOptionMenu(body, values=["Ask every time", "Run in background", "Quit"],
+                                       command=self.set_close, width=220, height=CTL_H, font=F(13))
         self.close.set({"ask": "Ask every time", "tray": "Run in background", "quit": "Quit"}[
             app.settings.get("close_action", "ask")])
         self.close.pack(anchor="w", padx=16, pady=(4, 20))
 
         # -- public link method
-        lab("Public link method", font=F(14, True))
-        self.tunnel = ctk.CTkOptionMenu(body, values=list(self.TUNNEL_CHOICES), fg_color=CARD2, button_color=LINE,
-                                        button_hover_color="#3a4252", command=self.set_tunnel, width=320)
+        section("Public link method")
+        self.tunnel = ctk.CTkOptionMenu(body, values=list(self.TUNNEL_CHOICES),
+                                        command=self.set_tunnel, width=320, height=CTL_H, font=F(13))
         self.tunnel.set(next(k for k, v in self.TUNNEL_CHOICES.items()
                              if v == app.settings.get("tunnel_provider", "cloudflare")))
         self.tunnel.pack(anchor="w", padx=16, pady=(4, 2))
@@ -684,9 +693,9 @@ class SettingsDialog(Dialog):
             "Applies to the next public link.", text_color=MUTED, font=F(12), wraplength=520, pady=(0, 20))
 
         # -- dufs (always bundled with the app now; nothing to pick here any more)
-        lab("dufs", font=F(14, True))
+        section("File server (dufs)")
         self.rc_state = lab("Checking…", text_color=MUTED, wraplength=520)
-        self.rc_loading = ctk.CTkProgressBar(body, mode="indeterminate", height=5, progress_color=ACCENT)
+        self.rc_loading = ctk.CTkProgressBar(body, mode="indeterminate", height=5)
         self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
         self.rc_loading.start()
         lab("Bundled with Handova (about 2 MB) -- there is nothing to configure.", text_color=MUTED, font=F(12),
@@ -695,7 +704,7 @@ class SettingsDialog(Dialog):
 
         # -- firewall
         if fw_supported():
-            lab("Windows Firewall", font=F(14, True))
+            section("Windows Firewall")
             lab("Lets other devices reach this PC while sharing. Needs administrator approval.",
                 text_color=MUTED, font=F(12), wraplength=520)
             row = ctk.CTkFrame(body, fg_color="transparent")
@@ -707,7 +716,7 @@ class SettingsDialog(Dialog):
             button(row, "Remove rule", lambda: self.fw(False), "ghost", 110).pack(side="left")
             self.fw_state = lab("", text_color=MUTED)
             self.refresh_fw()
-            lab("Handova firewall rules", font=F(12, True), pady=(8, 2))
+            lab("Handova firewall rules", font=F(13, True), pady=(8, 4))
             f, self.fw_rules, self.fw_rules_empty = make_tree(
                 body, ("state",), "No Handova rules found", show="tree headings", selectmode="browse", height=4)
             self.fw_rules.heading("#0", text="Port", anchor="w")
@@ -723,10 +732,10 @@ class SettingsDialog(Dialog):
             button(row, "Refresh list", self.refresh_fw_rules, "ghost", 110).pack(side="left")
             button(row, "Remove selected", self.remove_fw_rule, "flat", 130).pack(side="left", padx=6)
             lab("Saved app rules are removed after their share stops, and checked again on next launch.",
-                text_color=MUTED, font=F(11), wraplength=520, pady=(4, 6))
+                text_color=MUTED, font=F(12), wraplength=520, pady=(4, 16))
 
         # -- network help
-        lab("Connection options", font=F(14, True))
+        section("Connection options")
         lab("Same Wi-Fi / router, LAN cable, phone hotspot, Bluetooth network, Tailscale.", text_color=MUTED,
             font=F(12), wraplength=520)
         button(body, "How do I connect?", lambda: NetworkGuideDialog(self.app, owner=self), "ghost", 160).pack(anchor="w", padx=16, pady=8)
@@ -734,7 +743,7 @@ class SettingsDialog(Dialog):
             anchor="w", padx=16, pady=(4, 12))
 
         # -- cache / app data on disk
-        lab("Storage", font=F(14, True))
+        section("Storage")
         lab("Handova's settings and what it has sent / received are saved here (not the shared files "
             "themselves).", text_color=MUTED, font=F(12), wraplength=520)
         self.cache_state = lab("Checking…", text_color=MUTED, wraplength=520, pady=(4, 2))
@@ -745,7 +754,7 @@ class SettingsDialog(Dialog):
         button(row, "Reset settings", self.reset_cache_settings, "flat", 130).pack(side="left")
         lab("Clear saved history removes the Sent / Received lists. Reset settings puts the options above "
             "back to their defaults; your shares and saved senders are kept either way.",
-            text_color=MUTED, font=F(11), wraplength=520, pady=(4, 20))
+            text_color=MUTED, font=F(12), wraplength=520, pady=(4, 16))
         self.refresh_cache_state()
 
     TUNNEL_CHOICES = {"Cloudflare (downloads a helper once)": "cloudflare", "SSH (no download)": "ssh"}
@@ -877,19 +886,19 @@ class SettingsDialog(Dialog):
 class DufsMissingDialog(Dialog):
     def __init__(self, app):
         super().__init__(app, "dufs needed", 520, 540)
-        self.label("dufs wasn't found", font=F(18, True)).pack(anchor="w", padx=26, pady=(22, 4))
-        self.label("Handova uses dufs to send files. It can download the official copy for you "
-                   "(about 2 MB, checked against GitHub's published checksum), or you can point it at one you already have.",
-                   text_color=MUTED, wraplength=470, justify="left").pack(anchor="w", padx=26)
-        self.msg = self.label("", text_color=WARN, wraplength=470, justify="left")
-        self.msg.pack(anchor="w", padx=26, pady=(8, 0))
-        self.bar = ctk.CTkProgressBar(self, height=8, progress_color=ACCENT, fg_color=CARD2)
+        self.heading("dufs wasn't found",
+                     "Handova uses dufs to send files. It can download the official copy for you "
+                     "(about 2 MB, checked against GitHub's published checksum), or you can point it at one "
+                     "you already have.", 472)
+        self.msg = self.label("", text_color=WARN, wraplength=472, justify="left")
+        self.msg.pack(anchor="w", padx=DLG_PAD)
+        self.bar = ctk.CTkProgressBar(self, height=8)
         self.bar.set(0)
         self.copy_btn = button(self, "Copy error", self._copy, "ghost", 110)
         self.err_text = ""
-        button(self, "Close", self.destroy, "flat", 80).pack(side="bottom", pady=16)
+        button(self.footer(), "Close", self.destroy, "flat", 80).pack(side="right")
         col = self.col = ctk.CTkFrame(self, fg_color="transparent")
-        col.pack(fill="x", padx=26, pady=16)
+        col.pack(fill="x", padx=DLG_PAD, pady=16)
         self.auto_btn = button(col, "⬇  Download and set up automatically", self.auto, "primary")
         self.auto_btn.pack(fill="x", pady=4)
         button(col, "Locate dufs.exe…", self.locate, "ghost").pack(fill="x", pady=4)
@@ -903,7 +912,7 @@ class DufsMissingDialog(Dialog):
         self.copy_btn.pack_forget()
         self.msg.configure(text="Contacting GitHub…", text_color=MUTED)
         self.bar.set(0)
-        self.bar.pack(fill="x", padx=26, before=self.col)
+        self.bar.pack(fill="x", padx=DLG_PAD, before=self.col)
 
         def progress(done, total):
             ui(self._progress, done, total)
@@ -939,7 +948,7 @@ class DufsMissingDialog(Dialog):
         self.auto_btn.configure(state="normal", text="⬇  Try the automatic download again")
         self.err_text = text
         self.msg.configure(text=text, text_color=WARN)
-        self.copy_btn.pack(anchor="w", padx=26, before=self.col)
+        self.copy_btn.pack(anchor="w", padx=DLG_PAD, pady=(8, 0), before=self.col)
 
     def _copy(self):
         copy_text(self, self.err_text)
@@ -981,15 +990,14 @@ class DufsMissingDialog(Dialog):
 class DiagnosticsDialog(Dialog):
     def __init__(self, app, owner=None):
         super().__init__(app, "Diagnostics & Logs", 760, 540, owner=owner)
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(side="bottom", fill="x", padx=24, pady=16)
+        row = self.footer()
+        self.heading("Diagnostics & logs")
         button(row, "Refresh", self.refresh, "ghost", 100).pack(side="left")
         button(row, "Copy logs", self.copy, "ghost", 110).pack(side="left", padx=8)
         button(row, "Close", self.destroy, "primary", 90).pack(side="right")
         self.box = ctk.CTkTextbox(
-            self, fg_color=CARD2, text_color=TEXT,
-            font=ctk.CTkFont(family="Consolas", size=12), wrap="word")
-        self.box.pack(fill="both", expand=True, padx=24, pady=(10, 0))
+            self, font=mono(12), border_width=1, wrap="word")
+        self.box.pack(fill="both", expand=True, padx=DLG_PAD)
         self.refresh()
 
     def refresh(self):
@@ -1012,19 +1020,17 @@ class ErrorDialog(Dialog):
         super().__init__(app, title or APP_NAME, 560, 360, owner=owner)
         self.text = message + (("\n\n" + details) if details else "")
         head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=24, pady=(20, 8))
+        head.pack(fill="x", padx=DLG_PAD, pady=(18, 10))
         ctk.CTkLabel(head, text="⚠" if warn else "✖", font=F(22, True), text_color=WARN if warn else BAD,
                      width=34).pack(side="left")
         ctk.CTkLabel(head, text=title or ("Something needs attention" if warn else "Something went wrong"),
-                     font=F(16, True), anchor="w").pack(side="left", padx=8)
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(side="bottom", fill="x", padx=24, pady=16)
+                     font=F(18, True), anchor="w").pack(side="left", padx=8)
+        row = self.footer()
         self.copy_btn = button(row, "⧉  Copy error", self.copy, "ghost", 130)
         self.copy_btn.pack(side="left")
         button(row, "OK", self.destroy, "primary", 90).pack(side="right")
-        box = ctk.CTkTextbox(self, fg_color=CARD2, text_color=TEXT, font=ctk.CTkFont(family="Consolas", size=12),
-                             corner_radius=10, wrap="word", border_width=1, border_color=LINE)
-        box.pack(fill="both", expand=True, padx=24)
+        box = ctk.CTkTextbox(self, font=mono(12), wrap="word", border_width=1)
+        box.pack(fill="both", expand=True, padx=DLG_PAD)
         box.insert("1.0", self.text)
         box.configure(state="disabled")                       # read-only, but still selectable (Ctrl+C works)
 
@@ -1037,8 +1043,8 @@ class ErrorDialog(Dialog):
 class AddrChoice(ctk.CTkFrame):
     """One selectable address: icon, address, kind badge, a note, and a sliding switch. Click anywhere to toggle."""
 
-    def __init__(self, master, key, title, kind, note, on, on_change, mono=True, dim=False):
-        super().__init__(master, fg_color=CARD2, corner_radius=12, border_width=1, border_color=LINE)
+    def __init__(self, master, key, title, kind, note, on, on_change, monospace=True, dim=False):
+        super().__init__(master, fg_color=CARD2, corner_radius=R_BOX, border_width=1, border_color=LINE)
         from .anim import Toggle
         self.key, self.kind, self.on_change, self._on, self._hover = key, kind, on_change, bool(on), False
         self.columnconfigure(1, weight=1)
@@ -1048,7 +1054,7 @@ class AddrChoice(ctk.CTkFrame):
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.grid(row=0, column=1, sticky="w", pady=(10, 0))
         self.title = ctk.CTkLabel(top, text=title, text_color=MUTED if dim else TEXT,
-                                  font=ctk.CTkFont(family="Consolas", size=15, weight="bold") if mono else F(14, True))
+                                  font=mono(15, True) if monospace else F(14, True))
         self.title.pack(side="left")
         Badge(top, kind, bg=CARD2).pack(side="left", padx=10)
         self.note = ctk.CTkLabel(self, text=note, font=F(12), text_color=MUTED, anchor="w", justify="left", wraplength=380)
@@ -1068,8 +1074,9 @@ class AddrChoice(ctk.CTkFrame):
     def _paint(self, animate=True):
         from .anim import fade, lerp_color
         col = KIND_COLOR.get(self.kind, ACCENT)
-        border = col if self._on else (MUTED if self._hover else LINE)
+        border = col if self._on else (LINE_HI if self._hover else LINE)
         bg = lerp_color(CARD2, col, 0.10) if self._on else CARD2
+        self.switch.configure(bg=bg)                  # the toggle is a plain Tk label: tint it with the card
         if animate:
             fade(self, "border_color", self.cget("border_color"), border, 160)
             fade(self, "fg_color", self.cget("fg_color"), bg, 160)
@@ -1098,34 +1105,31 @@ class ShareOptionsDialog(Dialog):
         n = len(ifaces)
         super().__init__(app, "Start sharing", 600, min(720, 262 + 84 * (max(1, n) + 1)))
         self.on_ok, self.rows, self.link_row = on_ok, [], None
-        self.label(f"Where should “{share_name}” be available?", font=F(18, True), wraplength=540,
-                   justify="left").pack(anchor="w", padx=26, pady=(20, 2))
-        self.label(f"Port {port}. Pick one address, several, or all. Devices can only connect through the "
-                   "addresses you switch on, and you can stop or enable each one later.",
-                   text_color=MUTED, wraplength=540, justify="left").pack(anchor="w", padx=26, pady=(0, 8))
+        self.heading(f"Where should “{share_name}” be available?",
+                     f"Port {port}. Pick one address, several, or all. Devices can only connect through the "
+                     "addresses you switch on, and you can stop or enable each one later.", 552)
 
         # bottom first so it can never be pushed out of view
-        foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.pack(side="bottom", fill="x", padx=26, pady=(4, 16))
-        self.remember = ctk.CTkCheckBox(foot, text="Don't ask again", font=F(12), fg_color=ACCENT, hover_color=ACCENT_H)
+        foot = self.footer()
+        self.remember = ctk.CTkCheckBox(foot, text="Don't ask again", font=F(13))
         self.remember.pack(side="left")
         self.go_btn = button(foot, "▶  Start sharing", self.go, "primary", 190)
         self.go_btn.pack(side="right")
         button(foot, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
         self.label("Anyone who has an address AND the PIN can download. Connections on your network are not encrypted; "
                    "the public link is encrypted (https) between visitors and the link service.",
-                   text_color=MUTED, font=F(11), wraplength=540, justify="left").pack(side="bottom", anchor="w", padx=26)
+                   text_color=MUTED, font=F(12), wraplength=552, justify="left").pack(side="bottom", anchor="w", padx=DLG_PAD)
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.pack(fill="x", padx=26, pady=(0, 4))
-        ctk.CTkLabel(bar, text="ON YOUR NETWORK", font=F(11, True), text_color=MUTED).pack(side="left")
+        bar.pack(fill="x", padx=DLG_PAD, pady=(0, 4))
+        ctk.CTkLabel(bar, text="On your network", font=F(13, True)).pack(side="left")
         self.count = ctk.CTkLabel(bar, text="", font=F(12), text_color=MUTED)
         self.count.pack(side="right")
         button(bar, "None", lambda: self._all(False), "flat", 54).pack(side="right", padx=(6, 0))
         button(bar, "Select all", lambda: self._all(True), "ghost", 90).pack(side="right")
 
         body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE,
-                                      scrollbar_button_hover_color="#3a4252")
+                                      scrollbar_button_hover_color=LINE_HI)
         body.pack(fill="both", expand=True, padx=(18, 14))
         for d in ifaces:
             r = AddrChoice(body, d["ip"], d["ip"], d["kind"], KIND_NOTE.get(d["kind"], ""), d["ip"] in picked,
@@ -1135,9 +1139,9 @@ class ShareOptionsDialog(Dialog):
         if not ifaces:
             self.label("No network address found. Connect to a network, or use the public link below.",
                        text_color=MUTED).pack(padx=16, pady=10)
-        ctk.CTkLabel(body, text="FROM ANYWHERE", font=F(11, True), text_color=MUTED).pack(anchor="w", padx=12, pady=(12, 0))
+        ctk.CTkLabel(body, text="From anywhere", font=F(13, True)).pack(anchor="w", padx=12, pady=(12, 0))
         self.link_row = AddrChoice(body, "link", "Public link (https)", "link", KIND_NOTE["link"] + ". Created right after sharing starts.",
-                                   link, self._changed, mono=False)
+                                   link, self._changed, monospace=False)
         self.link_row.pack(fill="x", padx=8, pady=4)
         self._changed(animate=False)
 
@@ -1164,17 +1168,14 @@ class ShareOptionsDialog(Dialog):
 
 # ---------------------------------------------------------------- sharing details (full checklist)
 class SharingDetailsDialog(Dialog):
-    ICON = {"ok": ("✔", OK), "warn": ("⚠", WARN), "fail": ("✖", BAD), "info": ("ℹ", "#7db4ff"),
-            "skip": ("–", MUTED), "run": ("↻", "#7db4ff"), "wait": ("·", MUTED)}
+    ICON = {"ok": ("✔", OK), "warn": ("⚠", WARN), "fail": ("✖", BAD), "info": ("ℹ", INFO),
+            "skip": ("–", MUTED), "run": ("↻", INFO), "wait": ("·", MUTED)}
 
     def __init__(self, app, page, cfg):
         super().__init__(app, "Sharing details", 720, 700)
         self.page, self.cfg, self._sig = page, cfg, None
-        self.label(f"Sharing details  ·  {cfg.name}", font=F(18, True)).pack(anchor="w", padx=24, pady=(18, 0))
-        self.sub = self.label("", text_color=MUTED, wraplength=660, justify="left")
-        self.sub.pack(anchor="w", padx=24, pady=(0, 6))
-        foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.pack(side="bottom", fill="x", padx=24, pady=14)
+        self.sub = self.heading(f"Sharing details  ·  {cfg.name}", "", 672)
+        foot = self.footer()
         self.btn_report = button(foot, "⧉ Copy full report", lambda: self._copy(False), "ghost", 150)
         self.btn_report.pack(side="left")
         self.btn_err = button(foot, "⧉ Copy errors", lambda: self._copy(True), "ghost", 120)
@@ -1182,8 +1183,8 @@ class SharingDetailsDialog(Dialog):
         button(foot, "Close", self.destroy, "primary", 80).pack(side="right")
         self.recheck_btn = button(foot, "↻ Re-check", self._recheck, "ghost", 100)
         self.recheck_btn.pack(side="right", padx=6)
-        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE)
-        self.body.pack(fill="both", expand=True, padx=12)
+        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.body.pack(fill="both", expand=True, padx=(18, 12))
         self._tick()
 
     # -- actions
@@ -1230,7 +1231,7 @@ class SharingDetailsDialog(Dialog):
             if s.key not in netsetup.UI_STEPS:
                 continue
             icon, col = self.ICON.get(s.state, ("·", MUTED))
-            card = ctk.CTkFrame(self.body, fg_color=CARD2, corner_radius=10)
+            card = ctk.CTkFrame(self.body, fg_color=CARD2, corner_radius=R_BOX)
             card.pack(fill="x", padx=6, pady=4)
             top = ctk.CTkFrame(card, fg_color="transparent")
             top.pack(fill="x", padx=12, pady=(10, 0))
@@ -1241,10 +1242,10 @@ class SharingDetailsDialog(Dialog):
             ctk.CTkLabel(card, text=s.detail, font=F(12), text_color=TEXT, wraplength=540, justify="left",
                          anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
             if s.error:
-                ctk.CTkLabel(card, text=s.error, font=ctk.CTkFont(family="Consolas", size=11), text_color=MUTED,
+                ctk.CTkLabel(card, text=s.error, font=mono(12), text_color=MUTED,
                              wraplength=540, justify="left", anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
             if s.fix and s.state in ("fail", "warn", "info"):
-                ctk.CTkLabel(card, text="→ " + s.fix, font=F(12), text_color="#7db4ff", wraplength=540,
+                ctk.CTkLabel(card, text="→ " + s.fix, font=F(12), text_color=INFO, wraplength=540,
                              justify="left", anchor="w").pack(anchor="w", padx=44, pady=(0, 2))
             ctk.CTkFrame(card, height=8, fg_color="transparent").pack()
         extras = ctk.CTkFrame(self.body, fg_color="transparent")
@@ -1276,7 +1277,7 @@ class NetworkGuideDialog(Dialog):
     GUIDE = [
         ("Same Wi-Fi / router, or LAN cable",
          "Put both devices on the same network and choose the “Wi-Fi / same router” or “LAN cable” address. "
-         "On the receiving device tap 📡 Nearby to find the sender automatically. Guest and public Wi-Fi often "
+         "On the receiving device tap Nearby to find the sender automatically. Guest and public Wi-Fi often "
          "block device-to-device traffic."),
         ("Phone hotspot (or PC Mobile Hotspot)",
          "Turn on a hotspot on one device and join the other to it — no internet needed. Handova lists it as "
@@ -1301,10 +1302,10 @@ class NetworkGuideDialog(Dialog):
 
     def __init__(self, app, owner=None):
         super().__init__(app, "Connection options", 600, 640, owner=owner)
-        button(self, "Close", self.destroy, "primary", 100).pack(side="bottom", pady=16)
-        body = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE)
-        body.pack(fill="both", expand=True, padx=10, pady=(12, 0))
-        ctk.CTkLabel(body, text="Ways to connect", font=F(20, True), anchor="w").pack(anchor="w", padx=16, pady=(0, 10))
+        button(self.footer(), "Close", self.destroy, "primary", 100).pack(side="right")
+        self.heading("Ways to connect")
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=(8, 6))
         for t, txt in self.GUIDE:
             ctk.CTkLabel(body, text=t, font=F(14, True), anchor="w").pack(anchor="w", padx=16)
             ctk.CTkLabel(body, text=txt, font=F(12), text_color=MUTED, wraplength=510, justify="left",

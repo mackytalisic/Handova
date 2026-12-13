@@ -66,13 +66,75 @@ def show_error(app, message, details="", title=None, owner=None, kind="error"):
 
 
 # ---------------------------------------------------------------- theme
-BG, SIDE, CARD, CARD2, LINE = "#0d0f13", "#12151b", "#171b22", "#1d222b", "#272d38"
-ACCENT, ACCENT_H, SEL = "#3b82f6", "#2f6fdb", "#1f3a6e"
-TEXT, MUTED = "#e7eaf0", "#8b94a5"
-OK, BAD, WARN = "#34d399", "#f87171", "#fbbf24"
+# Violet-navy surfaces and a periwinkle-violet accent, taken from the Handova app icon.
+BG, SIDE, CARD, CARD2 = "#100d18", "#15111f", "#1a1626", "#231e33"
+HOVER, LINE, LINE_HI = "#2d2741", "#332c49", "#4a4166"
+ACCENT, ACCENT_H, SEL = "#7c5ce0", "#6a4bcb", "#362a66"
+TEXT, MUTED, FAINT = "#edeaf6", "#a29bb8", "#6b6482"
+OK, BAD, WARN, INFO = "#3ddc97", "#ff7a85", "#f5c04a", "#a99cff"
+OK_DIM = "#155c43"
+
+# spacing / shape scale shared by every screen
+PAD = 16                      # inside a card
+DLG_PAD = 24                  # left / right margin of a dialog
+R_CARD, R_BOX, R_CTL = 12, 10, 8
+CTL_H, CTL_H_SM = 34, 28
+
+FONT_UI, FONT_STRONG, FONT_MONO = "Segoe UI", "Segoe UI Semibold", "Consolas"
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
+
+
+def _apply_theme():
+    """Point CustomTkinter's defaults at the palette, so controls without explicit colours match too."""
+    field = dict(fg_color=CARD2, border_color=LINE, text_color=TEXT, corner_radius=R_CTL)
+    menu = dict(fg_color=CARD2, button_color=LINE, button_hover_color=LINE_HI, text_color=TEXT,
+                text_color_disabled=FAINT, corner_radius=R_CTL)
+    scroll = dict(fg_color="transparent", button_color=LINE, button_hover_color=LINE_HI)
+    overrides = {
+        "CTkEntry": dict(field, border_width=1, placeholder_text_color=FAINT),
+        "CTkTextbox": dict(field, corner_radius=R_BOX, scrollbar_button_color=LINE,
+                           scrollbar_button_hover_color=LINE_HI),
+        "CTkComboBox": dict(menu, border_color=LINE, border_width=1),
+        "CTkOptionMenu": menu,
+        "DropdownMenu": dict(fg_color=CARD2, hover_color=SEL, text_color=TEXT),
+        "CTkCheckBox": dict(fg_color=ACCENT, hover_color=ACCENT_H, border_color=LINE_HI, border_width=2,
+                            text_color=TEXT, checkmark_color="#ffffff", corner_radius=5),
+        "CTkSegmentedButton": dict(fg_color=CARD2, selected_color=ACCENT, selected_hover_color=ACCENT_H,
+                                   unselected_color=CARD2, unselected_hover_color=HOVER, text_color=TEXT,
+                                   corner_radius=R_CTL),
+        "CTkProgressBar": dict(fg_color=CARD2, progress_color=ACCENT),
+        "CTkScrollbar": scroll,
+    }
+    theme = ctk.ThemeManager.theme
+    for widget, options in overrides.items():
+        current = theme.get(widget)
+        if current:                                          # only keys this CustomTkinter version knows
+            current.update({k: v for k, v in options.items() if k in current})
+    if "family" in theme.get("CTkFont", {}):
+        theme["CTkFont"]["family"] = FONT_UI
+
+
+_apply_theme()
+
+
+def dark_titlebar(window):
+    """Match the native Windows title bar to the app (call while the window is still hidden).
+    Uses DWM directly because CustomTkinter's own title-bar helper remaps the window and flickers."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        window.update_idletasks()
+        hwnd = ctypes.c_void_p(ctypes.windll.user32.GetParent(window.winfo_id()))
+        r, g, b = (int(BG[i:i + 2], 16) for i in (1, 3, 5))
+        # 20 = dark mode (Windows 10 20H1+), 35 = caption colour (Windows 11); older builds ignore them
+        for attr, value in ((20, 1), (35, r | g << 8 | b << 16)):
+            v = ctypes.c_int(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+    except Exception:
+        pass
 
 UIQ = queue.Queue()
 
@@ -83,16 +145,42 @@ def ui(fn, *args):
 
 
 def F(size=13, bold=False):
-    return ctk.CTkFont(family="Segoe UI", size=size, weight="bold" if bold else "normal")
+    return ctk.CTkFont(family=FONT_STRONG if bold else FONT_UI, size=size, weight="normal")
+
+
+def mono(size=13, bold=False):
+    return ctk.CTkFont(family=FONT_MONO, size=size, weight="bold" if bold else "normal")
+
+
+# kind -> (fill, hover, text, border, disabled text)
+_BUTTONS = {
+    "primary": (ACCENT, ACCENT_H, "#ffffff", ACCENT, "#c3b8ee"),
+    "ghost": (CARD2, HOVER, TEXT, LINE, FAINT),
+    "danger": ("#3a1c2b", "#532539", "#ffb8bf", "#6d2d42", "#85606c"),
+    "flat": ("transparent", HOVER, MUTED, None, FAINT),
+}
 
 
 def button(master, text, cmd, kind="primary", width=None, **kw):
-    colors = {"primary": (ACCENT, ACCENT_H, "#ffffff"), "ghost": (CARD2, LINE, TEXT),
-              "danger": ("#7f1d1d", "#991b1b", "#ffffff"), "flat": ("transparent", CARD2, MUTED)}[kind]
+    fill, hover, fg, border, off = _BUTTONS[kind]
     if width:
         kw["width"] = width
-    return ctk.CTkButton(master, text=text, command=cmd, fg_color=colors[0], hover_color=colors[1],
-                         text_color=colors[2], corner_radius=8, height=34, font=F(13), **kw)
+    opts = dict(fg_color=fill, hover_color=hover, text_color=fg, text_color_disabled=off,
+                corner_radius=R_CTL, height=CTL_H, font=F(13), border_width=1 if border else 0)
+    if border:
+        opts["border_color"] = border
+    opts.update(kw)
+    return ctk.CTkButton(master, text=text, command=cmd, **opts)
+
+
+def page_header(master, title, subtitle):
+    """The same title + one-line explanation at the top of every page."""
+    ctk.CTkLabel(master, text=title, font=F(24, True), anchor="w", height=32).pack(anchor="w")
+    ctk.CTkLabel(master, text=subtitle, font=F(13), text_color=MUTED, anchor="w").pack(anchor="w", pady=(0, PAD))
+
+
+def section_title(master, text):
+    return ctk.CTkLabel(master, text=text, font=F(15, True), anchor="w")
 
 
 # ---------------------------------------------------------------- file-type icons
@@ -124,11 +212,11 @@ def file_icon(name, isdir=False):
 
 
 def card(master, **kw):
-    return ctk.CTkFrame(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=LINE, **kw)
+    return ctk.CTkFrame(master, fg_color=CARD, corner_radius=R_CARD, border_width=1, border_color=LINE, **kw)
 
 
 def entry(master, **kw):
-    return ctk.CTkEntry(master, fg_color=CARD2, border_color=LINE, height=34, corner_radius=8, font=F(13), **kw)
+    return ctk.CTkEntry(master, height=CTL_H, font=F(13), **kw)
 
 
 def style_tree(root):
@@ -140,18 +228,18 @@ def style_tree(root):
     s.theme_use("clam")
     s.layout("FB.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
     s.configure("FB.Treeview", background=CARD2, fieldbackground=CARD2, foreground=TEXT, borderwidth=0,
-                rowheight=int(32 * sc), font=("Segoe UI", int(10 * sc) if sc > 1 else 10))
+                rowheight=int(34 * sc), font=("Segoe UI", int(10 * sc) if sc > 1 else 10))
     s.map("FB.Treeview", background=[("selected", SEL)], foreground=[("selected", "#ffffff")])
-    s.configure("FB.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat", borderwidth=0,
-                font=("Segoe UI", 9, "bold"), padding=(8, 6))
-    s.map("FB.Treeview.Heading", background=[("active", CARD)])
+    s.configure("FB.Treeview.Heading", background=CARD2, foreground=MUTED, relief="flat", borderwidth=0,
+                font=(FONT_STRONG, 9), padding=(8, 7))
+    s.map("FB.Treeview.Heading", background=[("active", HOVER)])
 
 
 def make_tree(master, columns, empty_text="", **kw):
-    frame = ctk.CTkFrame(master, fg_color=CARD2, corner_radius=10)
+    frame = ctk.CTkFrame(master, fg_color=CARD2, corner_radius=R_BOX)
     tree = ttk.Treeview(frame, columns=columns, style="FB.Treeview", **kw)
     sb = ctk.CTkScrollbar(frame, command=tree.yview, width=12, fg_color=CARD2, button_color=LINE,
-                          button_hover_color="#3a4252")
+                          button_hover_color=LINE_HI)
     tree.configure(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y", padx=(0, 3), pady=6)
     tree.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=6)

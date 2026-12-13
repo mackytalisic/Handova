@@ -105,7 +105,7 @@ class Toggle(tk.Label):
     """An on/off switch. Clicking calls command(new_state); the knob slides to the new side."""
     W, H, N = 44, 24, 12
 
-    def __init__(self, master, on=False, command=None, bg=CARD2, on_color=OK, off_color="#3a4252"):
+    def __init__(self, master, on=False, command=None, bg=CARD2, on_color=OK, off_color=LINE_HI):
         self._sc = scale_of(master)
         super().__init__(master, bg=bg, bd=0, highlightthickness=0, cursor="hand2",
                          width=int(self.W * self._sc), height=int(self.H * self._sc))
@@ -162,7 +162,7 @@ class Spinner(tk.Label):
     """A rotating arc. start() / stop(); it also pauses by itself when the widget is destroyed."""
     N = 24
 
-    def __init__(self, master, size=18, color="#7db4ff", bg=CARD):
+    def __init__(self, master, size=18, color=INFO, bg=CARD):
         sc = scale_of(master)
         px = max(10, int(size * sc))
         super().__init__(master, bg=bg, bd=0, highlightthickness=0, width=px, height=px)
@@ -199,7 +199,7 @@ class Spinner(tk.Label):
 class Pulse:
     """Make a label's text colour breathe between two colours (for a 'live' dot). One timer per label."""
 
-    def __init__(self, label, bright=OK, dim="#14664a", period=1.8):
+    def __init__(self, label, bright=OK, dim=OK_DIM, period=1.8):
         self.label, self.bright, self.dim, self.period = label, bright, dim, period
         self.active = False
         self._t0 = time.perf_counter()
@@ -230,7 +230,7 @@ class Pulse:
 
 
 # ---------------------------------------------------------------- button feedback
-COPIED_BG = "#14532d"
+COPIED_BG = "#143f31"
 
 
 def flash_copied(btn, text="✓ Copied", ms=1400):
@@ -239,7 +239,7 @@ def flash_copied(btn, text="✓ Copied", ms=1400):
         btn._orig = (btn.cget("text"), btn.cget("fg_color"), btn.cget("text_color"))
     label, fg, fg_text = btn._orig
     base = fg if isinstance(fg, str) and fg.startswith("#") else CARD2
-    btn.configure(text=text, fg_color=COPIED_BG, text_color="#bbf7d0")
+    btn.configure(text=text, fg_color=COPIED_BG, text_color="#b7f5d8")
 
     def back():
         if not alive(btn):

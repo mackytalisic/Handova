@@ -7,14 +7,10 @@ from .anim import Pulse, Spinner, Toggle, alive, fade, flash_copied, lerp_color,
 from .common import *
 from .widgets import Badge, KIND_COLOR, KIND_ICON
 
-COLORS = {"ok": OK, "info": "#7db4ff", "warn": WARN, "bad": BAD, "busy": "#7db4ff"}
-CHIP = {"ok": ("✔", OK), "warn": ("⚠", WARN), "fail": ("✖", BAD), "info": ("ℹ", "#7db4ff"),
-        "skip": ("–", MUTED), "run": ("↻", "#7db4ff"), "wait": ("·", MUTED)}
-OFF_DOT = "#4b5563"
-
-
-def mono(size=13, bold=False):
-    return ctk.CTkFont(family="Consolas", size=size, weight="bold" if bold else "normal")
+COLORS = {"ok": OK, "info": INFO, "warn": WARN, "bad": BAD, "busy": INFO}
+CHIP = {"ok": ("✔", OK), "warn": ("⚠", WARN), "fail": ("✖", BAD), "info": ("ℹ", INFO),
+        "skip": ("–", MUTED), "run": ("↻", INFO), "wait": ("·", MUTED)}
+OFF_DOT = FAINT
 
 
 # ---------------------------------------------------------------- one address
@@ -22,7 +18,7 @@ class AddrRow(ctk.CTkFrame):
     """[dot] [icon] value + kind badge / note ........ [Copy] [QR] [switch]"""
 
     def __init__(self, master, page, cfg, a):
-        super().__init__(master, fg_color=CARD, corner_radius=10, border_width=1, border_color=LINE)
+        super().__init__(master, fg_color=CARD, corner_radius=R_BOX, border_width=1, border_color=LINE)
         self.page, self.cfg, self.a, self._first = page, cfg, a, True
         self.columnconfigure(2, weight=1)
         self.dot = ctk.CTkLabel(self, text="●", font=F(14), width=22, text_color=OFF_DOT)
@@ -35,7 +31,7 @@ class AddrRow(ctk.CTkFrame):
         self.value.pack(side="left")
         self.badge = Badge(top, a["kind"], text=a["label"], bg=CARD)
         self.badge.pack(side="left", padx=10)
-        self.note = ctk.CTkLabel(self, text="", font=F(11), anchor="w", justify="left", wraplength=470)
+        self.note = ctk.CTkLabel(self, text="", font=F(12), anchor="w", justify="left", wraplength=470)
         self.note.grid(row=1, column=2, sticky="w", pady=(0, 8))
         self.copy_btn = button(self, "Copy", self._copy, "ghost", 60)
         self.copy_btn.grid(row=0, column=3, rowspan=2, padx=(6, 2))
@@ -66,7 +62,7 @@ class AddrRow(ctk.CTkFrame):
             self.pulse.stop(dot)
         elif on and a["good"]:
             dot, note, ncol = OK, a["note"], OK
-            self.pulse.set_colors(OK, "#14664a")
+            self.pulse.set_colors(OK, OK_DIM)
             self.pulse.start()
         elif on or busy:
             dot, note, ncol = WARN, a["note"], WARN
@@ -97,19 +93,19 @@ class AddrRow(ctk.CTkFrame):
 # ---------------------------------------------------------------- the panel
 class StatusPanel(ctk.CTkFrame):
     def __init__(self, master, page):
-        super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=LINE)
+        super().__init__(master, fg_color=CARD, corner_radius=R_CARD, border_width=1, border_color=LINE)
         self.page, self.cfg = page, None
         self._rows, self._keys, self._act_sig = {}, None, None
         self._chip_state, self._report = {}, None
 
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(12, 4))
+        top.pack(fill="x", padx=PAD, pady=(12, 4))
         lead = ctk.CTkFrame(top, fg_color="transparent", width=28, height=28)
         lead.pack(side="left", anchor="n")
         lead.pack_propagate(False)
         self.dot = ctk.CTkLabel(lead, text="●", font=F(20), width=26)
         self.dot.pack(expand=True)
-        self.spin = Spinner(lead, 20, "#7db4ff", CARD)
+        self.spin = Spinner(lead, 20, INFO, CARD)
         self.pulse = Pulse(self.dot)
         txt = ctk.CTkFrame(top, fg_color="transparent")
         txt.pack(side="left", fill="x", expand=True, padx=(4, 8))
@@ -123,21 +119,21 @@ class StatusPanel(ctk.CTkFrame):
         self.recheck_btn.pack(side="right", anchor="n", padx=6)
 
         self.chips = ctk.CTkFrame(self, fg_color="transparent")
-        self.chips.pack(fill="x", padx=16, pady=(2, 6))
+        self.chips.pack(fill="x", padx=PAD, pady=(2, 8))
         self.chip = {}
         for key in netsetup.UI_STEPS:
-            b = ctk.CTkButton(self.chips, text="", width=110, height=26, corner_radius=13, font=F(11), fg_color=CARD2,
-                              hover_color=LINE, border_width=1, border_color=LINE,
+            b = ctk.CTkButton(self.chips, text="", width=110, height=26, corner_radius=13, font=F(12), fg_color=CARD2,
+                              hover_color=HOVER, border_width=1, border_color=LINE,
                               command=lambda: page.open_details(self.cfg))
             b.pack(side="left", padx=(0, 6))
             self.chip[key] = b
 
-        self.addrs = ctk.CTkFrame(self, fg_color=CARD2, corner_radius=12)
-        self.addrs.pack(fill="x", padx=16, pady=(2, 6))
+        self.addrs = ctk.CTkFrame(self, fg_color=CARD2, corner_radius=R_BOX)
+        self.addrs.pack(fill="x", padx=PAD, pady=(2, 8))
         head = ctk.CTkFrame(self.addrs, fg_color="transparent")
         head.pack(fill="x", padx=12, pady=(10, 0))
-        ctk.CTkLabel(head, text="ADDRESSES", font=F(11, True), text_color=MUTED).pack(side="left")
-        self.count = ctk.CTkLabel(head, text="", font=F(11), text_color=MUTED)
+        ctk.CTkLabel(head, text="Addresses", font=F(13, True)).pack(side="left")
+        self.count = ctk.CTkLabel(head, text="", font=F(12), text_color=MUTED)
         self.count.pack(side="left", padx=8)
         self.stop_all_btn = button(head, "Stop all", lambda: page.set_all(self.cfg, False), "flat", 70)
         self.stop_all_btn.pack(side="right")
@@ -151,17 +147,17 @@ class StatusPanel(ctk.CTkFrame):
         pin = ctk.CTkFrame(self.addrs, fg_color="transparent")
         pin.pack(fill="x", padx=12, pady=(8, 10))
         ctk.CTkLabel(pin, text="PIN", font=F(12, True), text_color=MUTED).pack(side="left")
-        self.pin_btn = ctk.CTkButton(pin, text="", font=mono(17, True), width=130, height=34, corner_radius=8,
-                                     fg_color=CARD, hover_color=LINE, border_width=1, border_color=LINE,
+        self.pin_btn = ctk.CTkButton(pin, text="", font=mono(17, True), width=130, height=CTL_H, corner_radius=R_CTL,
+                                     fg_color=CARD, hover_color=HOVER, border_width=1, border_color=LINE,
                                      text_color=TEXT, command=self._copy_pin)
         self.pin_btn.pack(side="left", padx=(10, 6))
         self.pin_copy = button(pin, "⧉ Copy PIN", self._copy_pin, "ghost", 100)
         self.pin_copy.pack(side="left")
-        self.user = ctk.CTkLabel(pin, text=f"user name: {AUTH_USER}", font=F(11), text_color=MUTED)
+        self.user = ctk.CTkLabel(pin, text=f"User name: {AUTH_USER}", font=F(12), text_color=MUTED)
         self.user.pack(side="left", padx=12)
 
         self.acts = ctk.CTkFrame(self, fg_color="transparent")
-        self.acts.pack(fill="x", padx=16, pady=(0, 12))
+        self.acts.pack(fill="x", padx=PAD, pady=(0, 12))
 
     def _copy_pin(self):
         if self.cfg:
@@ -224,7 +220,7 @@ class StatusPanel(ctk.CTkFrame):
         self.dot.pack(expand=True)
         col = COLORS.get(key, MUTED)
         if key == "ok":
-            self.pulse.set_colors(OK, "#14664a")
+            self.pulse.set_colors(OK, OK_DIM)
             self.pulse.start()
         else:
             self.pulse.stop(col)

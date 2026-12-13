@@ -58,13 +58,11 @@ class SenderPage(ctk.CTkFrame):
 
         # The page scrolls, so a running share's status panel never squeezes the rest off-screen.
         page = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=LINE,
-                                      scrollbar_button_hover_color="#3a4252")
+                                      scrollbar_button_hover_color=LINE_HI)
         page.pack(fill="both", expand=True)
         self.page = page
 
-        ctk.CTkLabel(page, text="Send", font=F(26, True)).pack(anchor="w")
-        ctk.CTkLabel(page, text="Each share has its own port, PIN and files. Run as many as you like at the same time.",
-                     text_color=MUTED, font=F(13)).pack(anchor="w", pady=(0, 10))
+        page_header(page, "Send", "Each share has its own port, PIN and files. Run as many as you like at the same time.")
 
         # share chips
         strip = ctk.CTkFrame(page, fg_color="transparent")
@@ -77,8 +75,8 @@ class SenderPage(ctk.CTkFrame):
         box = card(page)
         box.pack(fill="both", expand=True)
         top = ctk.CTkFrame(box, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(14, 8))
-        ctk.CTkLabel(top, text="Items in this share", font=F(15, True)).pack(side="left")
+        top.pack(fill="x", padx=PAD, pady=(12, 8))
+        section_title(top, "Items in this share").pack(side="left")
         self.summary = ctk.CTkLabel(top, text="", text_color=MUTED, font=F(12))
         self.summary.pack(side="left", padx=10)
         self.btns = [button(top, "Clear", self.clear, "flat", 60), button(top, "Remove", self.remove_sel, "flat", 70),
@@ -93,24 +91,23 @@ class SenderPage(ctk.CTkFrame):
         self.tree.column("type", width=90, stretch=False)
         self.tree.column("size", width=110, stretch=False, anchor="e")
         self.tree.tag_configure("missing", foreground=BAD)
-        f.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        f.pack(fill="both", expand=True, padx=PAD, pady=(0, PAD))
 
         # connection
         net = card(page)
         net.pack(fill="x", pady=12)
         r0 = ctk.CTkFrame(net, fg_color="transparent")
-        r0.pack(fill="x", padx=16, pady=(14, 6))
+        r0.pack(fill="x", padx=PAD, pady=(PAD, 8))
         ctk.CTkLabel(r0, text="Share name", font=F(12), text_color=MUTED, width=90, anchor="w").pack(side="left")
         self.name = entry(r0, width=220)
         self.name.pack(side="left")
-        self.del_btn = button(r0, "🗑  Delete share", self.delete_share, "flat", 130)
+        self.del_btn = button(r0, "Delete share", self.delete_share, "flat", 110)
         self.del_btn.pack(side="right")
         r1 = ctk.CTkFrame(net, fg_color="transparent")
-        r1.pack(fill="x", padx=16, pady=(0, 6))
+        r1.pack(fill="x", padx=PAD, pady=(0, 8))
         ctk.CTkLabel(r1, text="Your address", font=F(12), text_color=MUTED, width=90, anchor="w").pack(side="left")
-        self.ip = ctk.CTkComboBox(r1, values=["…"], width=170, height=34, fg_color=CARD2, border_color=LINE,
-                                  button_color=LINE, button_hover_color="#3a4252", dropdown_fg_color=CARD2,
-                                  font=ctk.CTkFont(family="Consolas", size=14), command=self._ip_changed)
+        self.ip = ctk.CTkComboBox(r1, values=["…"], width=170, height=CTL_H,
+                                  font=mono(14), command=self._ip_changed)
         self.ip.pack(side="left")
         self.ip.bind("<KeyRelease>", lambda e: self._ip_changed())
         self.ip_badge = Badge(r1, "other", bg=CARD)
@@ -118,7 +115,7 @@ class SenderPage(ctk.CTkFrame):
         button(r1, "↻ Detect", self.refresh_ips, "ghost", 84).pack(side="left", padx=(0, 6))
         button(r1, "?", lambda: NetworkGuideDialog(self.app), "flat", 34).pack(side="left")
         r2 = ctk.CTkFrame(net, fg_color="transparent")
-        r2.pack(fill="x", padx=16, pady=(0, 14))
+        r2.pack(fill="x", padx=PAD, pady=(0, PAD))
         ctk.CTkLabel(r2, text="Port", font=F(12), text_color=MUTED, width=90, anchor="w").pack(side="left")
         self.port = entry(r2, width=80)
         self.port.pack(side="left")
@@ -144,8 +141,8 @@ class SenderPage(ctk.CTkFrame):
         dev.pack(fill="x")
         self.dev_card = dev
         dt = ctk.CTkFrame(dev, fg_color="transparent")
-        dt.pack(fill="x", padx=16, pady=(14, 6))
-        ctk.CTkLabel(dt, text="Connected devices", font=F(15, True)).pack(side="left")
+        dt.pack(fill="x", padx=PAD, pady=(12, 8))
+        section_title(dt, "Connected devices").pack(side="left")
         self.stats = ctk.CTkLabel(dt, text="", text_color=MUTED, font=F(12))
         self.stats.pack(side="left", padx=10)
         self.block_btn = button(dt, "Block / unblock", self.block, "flat", 120)
@@ -156,12 +153,12 @@ class SenderPage(ctk.CTkFrame):
                            ("pct", "Progress", 80, "e"), ("speed", "Speed", 100, "e"), ("sent", "Sent", 90, "e")):
             self.dev.heading(c, text=t, anchor=a)
             self.dev.column(c, width=w, anchor=a, stretch=(c == "file"))
-        self.dev.tag_configure("dl", foreground="#7db4ff")
+        self.dev.tag_configure("dl", foreground=INFO)
         self.dev.tag_configure("idle", foreground=MUTED)
         self.dev.tag_configure("blocked", foreground=BAD)
-        f.pack(fill="x", padx=14, pady=(0, 6))
+        f.pack(fill="x", padx=PAD, pady=(0, 6))
         self.event = ctk.CTkLabel(dev, text=" ", text_color=MUTED, font=F(12), anchor="w")
-        self.event.pack(fill="x", padx=18, pady=(0, 12))
+        self.event.pack(fill="x", padx=PAD, pady=(0, 10))
 
         self.refresh_ips()
         self.load()
@@ -276,8 +273,8 @@ class SenderPage(ctk.CTkFrame):
                 w.destroy()
             self._chip_btns = {}
             for c in self.cfgs:
-                b = ctk.CTkButton(self.chips, text="", height=36, corner_radius=10, font=F(13), border_width=1,
-                                  hover_color=CARD2, command=lambda c=c: self.select(c))
+                b = ctk.CTkButton(self.chips, text="", height=CTL_H, corner_radius=R_CTL, font=F(13), border_width=1,
+                                  hover_color=HOVER, command=lambda c=c: self.select(c))
                 b.pack(side="left", padx=(0, 8))
                 self._chip_btns[id(c)] = b
         for c in self.cfgs:

@@ -1,4 +1,6 @@
 """The main window: navigation between pages, the system tray, and close/quit behaviour."""
+from PIL import ImageDraw
+
 from . import state
 from .common import *
 from .dialogs import CloseDialog, DufsMissingDialog, SettingsDialog
@@ -35,6 +37,41 @@ def acquire_single_instance():
     return True
 
 
+# ---------------------------------------------------------------- sidebar icons
+def nav_icon(name, color, size=18):
+    """A small line icon drawn with PIL, so every sidebar item shares one size, weight and baseline."""
+    k = 8                                              # draw large, then let CTkImage scale it down
+    img = Image.new("RGBA", (24 * k, 24 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    def line(*pts, w=2):
+        xy = [(x * k, y * k) for x, y in pts]
+        d.line(xy, fill=color, width=w * k, joint="curve")
+        for x, y in (xy[0], xy[-1]):                   # round caps
+            r = w * k / 2
+            d.ellipse((x - r, y - r, x + r, y + r), fill=color)
+
+    def ring(box, w=2):
+        d.ellipse([v * k for v in box], outline=color, width=w * k)
+
+    if name in ("send", "recv"):
+        line((4, 15), (4, 20), (20, 20), (20, 15))     # tray
+        line((12, 4), (12, 15))
+        tip = 4 if name == "send" else 15
+        arm = 9 if name == "send" else 10
+        line((7, arm), (12, tip), (17, arm))
+    elif name == "hist":
+        ring((3, 3, 21, 21))
+        line((12, 7), (12, 12), (16, 14))
+    else:                                              # settings: two sliders
+        line((4, 8), (20, 8))
+        line((4, 16), (20, 16))
+        for cx, cy in ((15, 8), (9, 16)):
+            d.ellipse([(cx - 3) * k, (cy - 3) * k, (cx + 3) * k, (cy + 3) * k], fill=SIDE, outline=color,
+                      width=2 * k)
+    return ctk.CTkImage(img, size=(size, size))
+
+
 class App(ctk.CTk):
     def __init__(self):
         # Avoid CustomTkinter's delayed Windows title-bar redraw during startup.
@@ -42,6 +79,7 @@ class App(ctk.CTk):
         super().__init__(fg_color=BG)
         self._shutting_down = False
         self.withdraw()
+        dark_titlebar(self)
         self._startup_alpha = os.name == "nt"
         if self._startup_alpha:
             try:
@@ -68,7 +106,7 @@ class App(ctk.CTk):
         center.place(relx=0.5, rely=0.5, anchor="center")
         logo = ctk.CTkImage(brand_image(96), size=(48, 48))
         ctk.CTkLabel(center, image=logo, text="").pack(pady=(0, 14))
-        ctk.CTkLabel(center, text="Handova", font=F(22, True), text_color=TEXT).pack()
+        ctk.CTkLabel(center, text="Handova", font=F(24, True), text_color=TEXT).pack()
         ctk.CTkLabel(center, text="Getting things ready…", font=F(13), text_color=MUTED).pack(pady=(6, 18))
         self._loading_progress = ctk.CTkProgressBar(center, width=220, height=5, mode="indeterminate")
         self._loading_progress.pack()
@@ -93,24 +131,31 @@ class App(ctk.CTk):
         side = ctk.CTkFrame(self, fg_color=SIDE, corner_radius=0, width=200)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
+        ctk.CTkFrame(self, fg_color=LINE, corner_radius=0, width=1).pack(side="left", fill="y")
         logo = ctk.CTkImage(brand_image(96), size=(34, 34))
         head = ctk.CTkFrame(side, fg_color="transparent")
-        head.pack(fill="x", padx=18, pady=(24, 26))
+        head.pack(fill="x", padx=PAD, pady=(22, 24))
         ctk.CTkLabel(head, image=logo, text="").pack(side="left")
         ctk.CTkLabel(head, text="Handova", font=F(18, True)).pack(side="left", padx=10)
+
+        def nav_button(key, text, cmd):
+            icons = (nav_icon(key, MUTED), nav_icon(key, TEXT))
+            b = ctk.CTkButton(side, text=text, image=icons[0], compound="left", anchor="w", height=40,
+                              corner_radius=R_CTL, font=F(14), fg_color="transparent", hover_color=HOVER,
+                              text_color=MUTED, border_spacing=8, command=cmd)
+            b.icons = icons
+            return b
+
         self.nav = {}
-        for key, text in (("send", "↑   Send"), ("recv", "↓   Receive"), ("hist", "⏱   History")):
-            b = ctk.CTkButton(side, text=text, anchor="w", height=42, corner_radius=10, font=F(14),
-                              fg_color="transparent", hover_color=CARD2, text_color=MUTED,
-                              command=lambda k=key: self.show(k))
+        for key, text in (("send", "Send"), ("recv", "Receive"), ("hist", "History")):
+            b = nav_button(key, text, lambda k=key: self.show(k))
             b.pack(fill="x", padx=12, pady=2)
             self.nav[key] = b
-        ctk.CTkButton(side, text="⚙   Settings", anchor="w", height=40, corner_radius=10, font=F(13),
-                      fg_color="transparent", hover_color=CARD2, text_color=MUTED,
-                      command=lambda: SettingsDialog(self)).pack(side="bottom", fill="x", padx=12, pady=16)
+        nav_button("settings", "Settings", lambda: SettingsDialog(self)).pack(side="bottom", fill="x", padx=12,
+                                                                              pady=PAD)
 
         self.body = ctk.CTkFrame(self, fg_color="transparent")
-        self.body.pack(side="right", fill="both", expand=True, padx=26, pady=22)
+        self.body.pack(side="right", fill="both", expand=True, padx=24, pady=20)
 
         # Build the larger pages in separate event-loop turns so the loading
         # animation can keep updating between them, including on slower PCs.
@@ -155,7 +200,8 @@ class App(ctk.CTk):
         if key == "hist":
             self.history.refresh()
         for k, b in self.nav.items():
-            b.configure(fg_color=CARD2 if k == key else "transparent", text_color=TEXT if k == key else MUTED)
+            on = k == key
+            b.configure(fg_color=SEL if on else "transparent", text_color=TEXT if on else MUTED, image=b.icons[on])
 
     def pump(self):
         try:

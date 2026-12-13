@@ -96,9 +96,8 @@ class ReceiverPage(ctk.CTkFrame):
         if isinstance(saved, dict) and isinstance(saved.get("dest"), str) and saved["dest"].strip():
             self.dest = os.path.normpath(saved["dest"])      # the folder picked last time
 
-        ctk.CTkLabel(self, text="Receive", font=F(26, True)).pack(anchor="w")
-        ctk.CTkLabel(self, text="Add one or more senders, pick what you need, and download. The list updates by itself.",
-                     text_color=MUTED, font=F(13)).pack(anchor="w", pady=(0, 14))
+        page_header(self, "Receive", "Add one or more senders, pick what you need, and download. "
+                    "The list updates by itself.")
         main = ctk.CTkFrame(self, fg_color="transparent")
         main.pack(fill="both", expand=True)
         main.columnconfigure(1, weight=1)
@@ -107,7 +106,7 @@ class ReceiverPage(ctk.CTkFrame):
         left = card(main, width=300)
         left.grid(row=0, column=0, sticky="ns", padx=(0, 12))
         left.pack_propagate(False)
-        ctk.CTkLabel(left, text="Senders", font=F(15, True)).pack(anchor="w", padx=16, pady=(14, 8))
+        section_title(left, "Senders").pack(anchor="w", padx=PAD, pady=(12, 8))
         f, self.src, self.sph = make_tree(left, ("addr",), "No senders yet\nClick Add or scan a QR",
                                           show="tree", selectmode="browse")
         self.src.column("#0", width=130)
@@ -116,52 +115,57 @@ class ReceiverPage(ctk.CTkFrame):
         self.src.tag_configure("bad", foreground=BAD)
         self.src.tag_configure("wait", foreground=WARN)
         self.src.tag_configure("none", foreground=MUTED)
-        f.pack(fill="both", expand=True, padx=10)
+        f.pack(fill="both", expand=True, padx=12)
         self._active_sel = None
         self.src.bind("<<TreeviewSelect>>", self.on_select)
+        add = ctk.CTkFrame(left, fg_color="transparent")
+        add.pack(fill="x", padx=12, pady=(10, 6))
+        button(add, "＋  Add sender", self.add_source, "primary", 150).pack(side="left", fill="x", expand=True)
+        button(add, "Scan QR", self.quick_scan, "ghost", 80).pack(side="left", padx=(6, 0))
         row = ctk.CTkFrame(left, fg_color="transparent")
-        row.pack(fill="x", padx=10, pady=12)
-        button(row, "＋ Add", self.add_source, "primary", 70).pack(side="left")
-        button(row, "📷", self.quick_scan, "ghost", 32).pack(side="left", padx=(4, 0))
-        button(row, "✎ Edit", self.edit_source, "ghost", 50).pack(side="left", padx=4)
-        button(row, "📡", self.nearby, "ghost", 32).pack(side="left", padx=4)
-        button(row, "↻", self.connect, "ghost", 32).pack(side="left", padx=4)
-        button(row, "✕", self.remove_source, "flat", 32).pack(side="right")
+        row.pack(fill="x", padx=12, pady=(0, 12))
+        actions = (("Edit", self.edit_source, "ghost"), ("Nearby", self.nearby, "ghost"),
+                   ("Refresh", self.connect, "ghost"), ("Remove", self.remove_source, "flat"))
+        for i, (text, cmd, kind) in enumerate(actions):
+            row.columnconfigure(i, weight=1, uniform="sender")
+            button(row, text, cmd, kind, 40, height=CTL_H_SM, font=F(12)).grid(
+                row=0, column=i, sticky="ew", padx=(0 if i == 0 else 4, 0))
 
         right = card(main)
         right.grid(row=0, column=1, sticky="nsew")
         top = ctk.CTkFrame(right, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(14, 8))
+        top.pack(fill="x", padx=PAD, pady=(12, 8))
         self.conn = ctk.CTkLabel(top, text="Select a sender to connect", anchor="w", text_color=MUTED, font=F(13))
         self.conn.pack(side="left")
         self.search = entry(top, width=230, placeholder_text="🔍  Search files…")
         self.search.pack(side="right")
         self.search.bind("<KeyRelease>", self.on_search)
         self.route_info = ctk.CTkLabel(right, text="", anchor="w", text_color=MUTED, font=F(12), wraplength=760)
-        self.route_info.pack(fill="x", padx=16, pady=(0, 8))
+        self.route_info.pack(fill="x", padx=PAD, pady=(0, 6))
         f, self.tree, self.ph = make_tree(right, ("size",), "Connect to a sender to see its files",
                                           show="tree headings", selectmode="extended")
         self.tree.heading("#0", text="Name", anchor="w")
         self.tree.heading("size", text="Size", anchor="e")
         self.tree.column("size", width=110, anchor="e", stretch=False)
-        f.pack(fill="both", expand=True, padx=14)
+        f.pack(fill="both", expand=True, padx=PAD)
         self.tree.bind("<<TreeviewOpen>>", self.on_open)
         bar = ctk.CTkFrame(right, fg_color="transparent")
-        bar.pack(fill="x", padx=14, pady=12)
-        self.dest_btn = button(bar, "", self.pick_dest, "ghost", 290)
-        self.dest_btn.pack(side="left")
-        self.dl_all = button(bar, "Download all", lambda: self.download(True), "ghost", 120)
-        self.dl_all.pack(side="right", padx=(6, 0))
+        bar.pack(fill="x", padx=PAD, pady=(8, 12))
+        # destination on its own line, so the download buttons never get squeezed at the minimum window size
+        self.dest_btn = button(bar, "", self.pick_dest, "flat", anchor="w", height=CTL_H_SM)
+        self.dest_btn.pack(fill="x", pady=(0, 6))
         self.dl_sel = button(bar, "⬇  Download selected", lambda: self.download(False), "primary", 180)
         self.dl_sel.pack(side="right")
+        self.dl_all = button(bar, "Download all", lambda: self.download(True), "ghost", 120)
+        self.dl_all.pack(side="right", padx=(0, 8))
         self.q_bar = bar
-        self.q_panel = ctk.CTkFrame(right, fg_color=CARD2, corner_radius=10)
+        self.q_panel = ctk.CTkFrame(right, fg_color=CARD2, corner_radius=R_BOX)
         qh = ctk.CTkFrame(self.q_panel, fg_color="transparent")
         qh.pack(fill="x", padx=10, pady=(6, 0))
         self.q_title = ctk.CTkLabel(qh, text="", font=F(13, True), anchor="w")
         self.q_title.pack(side="left")
         clear = button(qh, "Clear all", self.clear_queue, "flat", 70)
-        clear.configure(height=26)
+        clear.configure(height=CTL_H_SM)
         clear.pack(side="right")
         self.q_rows = ctk.CTkScrollableFrame(self.q_panel, fg_color="transparent", height=96)
         self.q_rows.pack(fill="x", padx=4, pady=(0, 6))
@@ -593,7 +597,7 @@ class ReceiverPage(ctk.CTkFrame):
 
     def _dest_label(self):
         p = self.dest
-        self.dest_btn.configure(text="📂  " + (p if len(p) < 36 else "…" + p[-34:]))
+        self.dest_btn.configure(text="📂  Save to  " + (p if len(p) < 52 else "…" + p[-50:]))
 
     def download(self, everything):
         if self.cur is None or self.env is None:
@@ -630,7 +634,7 @@ class ReceiverPage(ctk.CTkFrame):
             row = ctk.CTkFrame(self.q_rows, fg_color="transparent")
             row.pack(fill="x")
             x = button(row, "✕", lambda it=item: self.cancel_queued(it), "flat", 28)
-            x.configure(height=26)
+            x.configure(height=CTL_H_SM)
             x.pack(side="right")
             names = [p[0].rsplit("/", 1)[-1] or "everything" for p in item["picks"]]
             what = ", ".join(names[:2]) + (f" +{len(names) - 2} more" if len(names) > 2 else "")
@@ -638,7 +642,7 @@ class ReceiverPage(ctk.CTkFrame):
             ctk.CTkLabel(row, text=f"{item['src'].get('name', '?')}  ·  {what}  →  {d if len(d) < 30 else '…' + d[-28:]}",
                          anchor="w", font=F(12), text_color=TEXT).pack(side="left", fill="x", expand=True, padx=(6, 0))
         if not self.q_panel.winfo_ismapped():
-            self.q_panel.pack(fill="x", padx=14, pady=(0, 10), after=self.q_bar)
+            self.q_panel.pack(fill="x", padx=PAD, pady=(0, 12), after=self.q_bar)
 
     def cancel_queued(self, item):
         """Remove one waiting download from the queue (the running one is cancelled with Cancel)."""
