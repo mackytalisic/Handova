@@ -168,10 +168,7 @@ class HistoryPage(ctk.CTkFrame):
         p = self.panels[kind]
         sel = p["tree"].selection()
         p["note"].configure(text="")
-        if sel:
-            p["open"].configure(state="normal")
-        else:
-            p["open"].configure(state="disabled")
+        p["open"].configure(state="normal" if sel or p["tree"].get_children() else "disabled")
 
     def clear(self, kind):
         if messagebox.askyesno(APP_NAME, f"Clear the {kind} history?\nThis can't be undone."):
@@ -182,7 +179,11 @@ class HistoryPage(ctk.CTkFrame):
         p = self.panels["received"]
         sel = p["tree"].selection()
         if not sel:
-            return p["note"].configure(text="Select a download first.", text_color=WARN)
+            rows = p["tree"].get_children()
+            if not rows:
+                return p["note"].configure(text="No downloads match the current filter.", text_color=WARN)
+            sel = (rows[0],)  # HIST.items() is newest first; open the latest visible destination by default.
+            p["tree"].selection_set(sel[0])
         d = self.rows["received"][int(sel[0])].get("dest")
         ok, why = open_folder(d)
         if ok:
