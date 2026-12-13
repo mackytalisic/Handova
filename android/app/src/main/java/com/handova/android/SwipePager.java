@@ -88,6 +88,8 @@ final class SwipePager extends FrameLayout {
         velocity = VelocityTracker.obtain();
         View next = host.page(t);
         next.setVisibility(VISIBLE);
+        host.page(host.current()).setLayerType(LAYER_TYPE_HARDWARE, null);   // smooth, GPU-composited swipe
+        next.setLayerType(LAYER_TYPE_HARDWARE, null);
         next.setTranslationX(t > host.current() ? getWidth() : -getWidth());
         getParent().requestDisallowInterceptTouchEvent(true);
     }
@@ -132,6 +134,8 @@ final class SwipePager extends FrameLayout {
         next.animate().translationX(nextEnd).setDuration(180).withEndAction(() -> {
             cur.setTranslationX(0);
             next.setTranslationX(0);
+            cur.setLayerType(LAYER_TYPE_NONE, null);
+            next.setLayerType(LAYER_TYPE_NONE, null);
             settling = false;
             if (commit) host.go(t);
             else next.setVisibility(GONE);

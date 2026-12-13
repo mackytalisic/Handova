@@ -134,6 +134,7 @@ final class Dialogs {
         s.add(addr, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
         s.add(Ui.label(a, "PIN"));
         final EditText pin = Ui.field(a, "PIN shown on the sender", existing != null ? existing.pin : "");
+        final String initialPin = existing != null ? existing.pin : "";
         s.add(Ui.secretField(a, pin, false), Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
         s.add(Ui.label(a, "Name  (optional)"));
         final EditText name = Ui.field(a, "e.g. Office PC", existing != null && !existing.name.equals(existing.host) ? existing.name : "");
@@ -166,6 +167,8 @@ final class Dialogs {
         s.add(Ui.button(a, editing ? "Save changes" : "Add sender", editing ? R.drawable.ic_check : R.drawable.ic_add, Ui.PRIMARY, v -> {
             String ad = addr.getText().toString().trim(), pn = pin.getText().toString().trim();
             Store.Sender d = ad.isEmpty() ? null : pn.isEmpty() ? (ad.contains("pin=") ? Net.parsePayload(ad) : null) : Net.parsePayload(ad + " " + pn);
+            // A PIN the person typed or changed here wins over a (possibly old) ?pin= inside a pasted link.
+            if (d != null && !pn.isEmpty() && !pn.equals(initialPin)) d.pin = pn;
             if (d != null && d.pin.isEmpty()) d = null;
             if (d == null) {
                 Ui.toast(a, "Address and PIN are required");
@@ -303,6 +306,80 @@ final class Dialogs {
         LinearLayout row = Ui.horizontal(a);
         row.addView(Ui.button(a, "Refresh", R.drawable.ic_refresh, Ui.GHOST, v -> fill[0].run()), Ui.weight(1));
         s.add(row, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 0));
+        s.show();
+    }
+
+    /** Pick one or more of this phone's addresses to share on (like the PC's share options). */
+    static void addressMulti(final MainActivity a, String title, final String actionLabel, final java.util.List<String> pre,
+                             boolean preLink, final java.util.function.BiConsumer<ArrayList<Net.Addr>, Boolean> done) {
+        final Ui.Sheet s = Ui.sheet(a, title, "Tick every address devices should be able to use. Wi-Fi is for the same router, Hotspot for devices joined to this phone.");
+        final LinearLayout list = Ui.vertical(a);
+        s.add(list);
+        final java.util.LinkedHashSet<String> picked = new java.util.LinkedHashSet<>(pre);
+        final boolean[] link = {preLink};
+        final ArrayList<Net.Addr> addrs = Net.localAddrs();
+        if (addrs.isEmpty()) {
+            list.addView(Ui.text(a, "No network found. Connect to Wi-Fi or turn on the hotspot first.", 13, Ui.MUTED, false),
+                    Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 10));
+        }
+        boolean any = false;
+        for (Net.Addr d : addrs) if (picked.contains(d.ip)) any = true;
+        if (!any && !addrs.isEmpty()) picked.add(addrs.get(0).ip);
+        final Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            list.removeAllViews();
+            for (final Net.Addr d : addrs) {
+                final boolean sel = picked.contains(d.ip);
+                LinearLayout row = Ui.horizontal(a);
+                row.setPadding(Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12));
+                row.setBackground(Ui.ripple(a, sel ? Ui.SEL : Ui.CARD2, 12, sel ? Ui.ACCENT : Ui.LINE));
+                row.addView(Ui.image(a, R.drawable.ic_wifi, sel ? Ui.ACCENT : Ui.MUTED, 20));
+                LinearLayout col = Ui.vertical(a);
+                col.addView(Ui.oneLine(a, d.ip, 15, Ui.TEXT, true));
+                col.addView(Ui.oneLine(a, d.label, 12, Ui.MUTED, false), Ui.margins(Ui.lp(-2, -2), a, 0, 4, 0, 0));
+                row.addView(col, Ui.margins(Ui.weight(1), a, 12, 0, 0, 0));
+                if (sel) row.addView(Ui.image(a, R.drawable.ic_check, Ui.ACCENT, 20));
+                row.setOnClickListener(v -> {
+                    if (picked.contains(d.ip)) picked.remove(d.ip);
+                    else picked.add(d.ip);
+                    fill[0].run();
+                });
+                list.addView(row, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 8));
+            }
+            // Public link (Cloudflare) is just another thing to tick.
+            LinearLayout lr = Ui.horizontal(a);
+            lr.setPadding(Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12));
+            lr.setBackground(Ui.ripple(a, link[0] ? Ui.SEL : Ui.CARD2, 12, link[0] ? Ui.ACCENT : Ui.LINE));
+            lr.addView(Ui.image(a, R.drawable.ic_share, link[0] ? Ui.ACCENT : Ui.MUTED, 20));
+            LinearLayout lc = Ui.vertical(a);
+            lc.addView(Ui.oneLine(a, "Public link (Cloudflare)", 15, Ui.TEXT, true));
+            lc.addView(Ui.oneLine(a, "Free https link from any network · uses Internet data", 12, Ui.MUTED, false), Ui.margins(Ui.lp(-2, -2), a, 0, 4, 0, 0));
+            lr.addView(lc, Ui.margins(Ui.weight(1), a, 12, 0, 0, 0));
+            if (link[0]) lr.addView(Ui.image(a, R.drawable.ic_check, Ui.ACCENT, 20));
+            lr.setOnClickListener(v -> {
+                if (!link[0]) {
+                    String why = Tunnel.unavailableReason(a);
+                    if (why != null) {
+                        Ui.info(a, "Public link not available", why);
+                        return;
+                    }
+                }
+                link[0] = !link[0];
+                fill[0].run();
+            });
+            list.addView(lr, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 8));
+        };
+        fill[0].run();
+        s.add(Ui.button(a, actionLabel, R.drawable.ic_check, Ui.PRIMARY, v -> {
+            ArrayList<Net.Addr> out = new ArrayList<>();
+            for (Net.Addr d : addrs) if (picked.contains(d.ip)) out.add(d);
+            if (out.isEmpty() && !link[0]) {
+                Ui.toast(a, "Tick an address or the public link");
+                return;
+            }
+            s.dismiss();
+            done.accept(out, link[0]);
+        }), Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 0));
         s.show();
     }
 

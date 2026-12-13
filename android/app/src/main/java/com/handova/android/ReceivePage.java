@@ -146,12 +146,6 @@ final class ReceivePage {
     // ------------------------------------------------------------------ layout
     private View buildHeader() {
         LinearLayout h = Ui.vertical(a);
-        h.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 6));
-        h.addView(Ui.text(a, "Receive", 28, Ui.TEXT, true));
-        TextView sub = Ui.text(a, "Add one or more senders, pick what you need, and download. The list updates by itself.", 13, Ui.MUTED, false);
-        sub.setLineSpacing(0, 1.15f);
-        h.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 14));
-
         // senders card
         LinearLayout card = Ui.card(a);
         LinearLayout top = Ui.horizontal(a);
@@ -942,8 +936,17 @@ final class ReceivePage {
         updateDestination();
     }
 
+    private String destKey = "\u0000";
+    private String destLabel = "Downloads";
+
     private void updateDestination() {
         Uri t = Store.destination(a);
+        String key = t == null ? "" : t.toString();
+        if (key.equals(destKey)) {                // the folder lookup is a slow provider call; only redo it when the folder changed
+            destText.setText(destLabel);
+            return;
+        }
+        destKey = key;
         String label = "Downloads";
         if (t != null) {
             label = "Selected folder";
@@ -955,6 +958,7 @@ final class ReceivePage {
             } catch (Exception ignored) {
             }
         }
+        destLabel = label;
         destText.setText(label);
     }
 
@@ -1003,6 +1007,8 @@ final class ReceivePage {
     }
 
     // ------------------------------------------------------------------ lifecycle
+    private long lastShowRefresh;
+
     void onShow() {
         visible = true;
         Downloader.listener = progressListener;
@@ -1014,7 +1020,11 @@ final class ReceivePage {
             if (last >= 0 && last < senders.size()) connect(last);
         } else if (cur >= 0 && status.length > cur && status[cur] == 2) {
             startWatch();
-            refresh(gen, true);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastShowRefresh > 4000) {       // quick tab switching must not re-list the sender each time
+                lastShowRefresh = now;
+                refresh(gen, true);
+            }
         }
     }
 

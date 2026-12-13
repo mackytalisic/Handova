@@ -4,7 +4,7 @@ Handova build script  ->  dist/Handova.zip (portable) and dist/Handova-Setup.exe
 dufs is tiny (about 2 MB) and Windows outputs bundle it automatically now, so there is nothing to
 install separately on first run.
 
-  python build.py                 open clickable options (ZIP only by default)
+  python build.py                 open a terminal menu (ZIP only by default, no GUI window)
   python build.py --no-bundle     omit dufs from Windows outputs anyway (not the APK)
   python build.py --dufs PATH   use this dufs.exe in Windows outputs
   python build.py --package-only ZIP an existing dist/Handova folder
@@ -22,8 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tkinter as tk
-from tkinter import messagebox, ttk
+import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +33,116 @@ APP_BUILD = os.path.join(HERE, "build")
 APP_VERSION = "1.0.0"
 INNO_SCRIPT = os.path.join(HERE, "installer", "Handova.iss")
 BUNDLE_ASSETS = "assets"        # where icons land in the built app: <app>/assets (no windows/ folder)
+
+
+def _enable_ansi():
+    """Turn on ANSI escape-code processing in the classic Windows console (no-op elsewhere
+    and on modern Windows Terminal, where it's already on)."""
+    if not WIN:
+        return
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-11)
+    mode = ctypes.c_uint32()
+    if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+
+
+def _supports_color():
+    if os.environ.get("NO_COLOR"):
+        return False
+    try:
+        return sys.stdout.isatty()
+    except Exception:
+        return False
+
+
+_enable_ansi()
+_COLOR = _supports_color()
+
+
+def _c(code):
+    return code if _COLOR else ""
+
+
+C_RESET = _c("\x1b[0m")
+C_BOLD = _c("\x1b[1m")
+C_DIM = _c("\x1b[2m")
+C_CYAN = _c("\x1b[36m")
+C_GREEN = _c("\x1b[32m")
+C_YELLOW = _c("\x1b[33m")
+
+
+def _progress_bar(fraction, width=28):
+    """A plain-text progress bar, e.g. '[#######---------------] 32%'."""
+    fraction = max(0.0, min(1.0, fraction))
+    filled = int(round(width * fraction))
+    return f"[{'#' * filled}{'-' * (width - filled)}] {int(round(fraction * 100)):3d}%"
+
+
+class Stages:
+    """Prints a '[n/total]' header with a progress bar before each build step, and a
+    done/elapsed line after it. All in the same console window -- nothing pops up."""
+
+    def __init__(self, labels, enabled=True):
+        self.labels = labels
+        self.total = len(labels)
+        self.index = 0
+        self.enabled = enabled and self.total > 0
+        self._t0 = time.time()
+
+    def start(self, label=None):
+        if not self.enabled:
+            return self
+        self.index += 1
+        text = label if label is not None else self.labels[self.index - 1]
+        bar = _progress_bar((self.index - 1) / self.total)
+        print(f"\n{C_BOLD}{C_CYAN}[{self.index}/{self.total}]{C_RESET} {text}")
+        print(f"  {C_DIM}{bar}{C_RESET}")
+        self._t0 = time.time()
+        return self
+
+    def done(self, note=""):
+        if not self.enabled:
+            return
+        elapsed = time.time() - self._t0
+        bar = _progress_bar(self.index / self.total)
+        extra = f"  {note}" if note else ""
+        print(f"  {C_GREEN}{bar}{C_RESET}  done in {elapsed:.1f}s{extra}")
+
+
+def run_step(cmd, cwd=None, label=None):
+    """Run a subprocess showing a spinner and elapsed time on one line (same window,
+    no pop-up). Prints the tail of its output and raises CalledProcessError on failure."""
+    label = label or os.path.basename(cmd[0])
+    printable = " ".join(f'"{c}"' if " " in c else c for c in cmd)
+    print(f"{C_DIM}$ {printable}{C_RESET}")
+    start = time.time()
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1, encoding="utf-8", errors="replace")
+    frames = "|/-\\"
+    i = 0
+    tail = []
+    while True:
+        line = proc.stdout.readline()
+        if line:
+            tail.append(line.rstrip("\n"))
+            tail = tail[-40:]
+        elif proc.poll() is not None:
+            break
+        else:
+            time.sleep(0.08)
+        elapsed = time.time() - start
+        print(f"\r{label}  {frames[i % len(frames)]}  {elapsed:5.1f}s   ", end="", flush=True)
+        i += 1
+    rc = proc.wait()
+    elapsed = time.time() - start
+    if rc != 0:
+        print(f"\r{C_YELLOW}{label}  FAILED after {elapsed:.1f}s{C_RESET}" + " " * 12)
+        if tail:
+            print(C_DIM + "\n".join(tail) + C_RESET)
+        raise subprocess.CalledProcessError(rc, cmd)
+    print(f"\r{label}  {C_GREEN}done{C_RESET} in {elapsed:.1f}s" + " " * 15)
 
 
 def assets_dir():
@@ -106,45 +215,91 @@ def clean_build_outputs():
     os.makedirs(APP_DIST, exist_ok=True)
 
 
+_BUILD_OPTIONS = [
+    # [key, label, checked-by-default]
+    ["include_zip", "Portable ZIP (.zip)", True],
+    ["include_installer", "Windows installer (.exe)", False],
+    ["include_apk", "Android app (.apk)", False],
+]
+
+
 def choose_build_options():
-    """Show clickable build choices. Portable ZIP is selected by default.
-    dufs is tiny, so Windows outputs always bundle it -- there is no checkbox for that any more."""
-    root = tk.Tk()
-    root.title("Build Handova")
-    root.resizable(False, False)
-    root.geometry("410x270")
-    include_zip = tk.BooleanVar(value=True)
-    include_installer = tk.BooleanVar(value=False)
-    include_apk = tk.BooleanVar(value=False)
-    result = {"cancelled": True}
+    """Terminal-only build menu: no GUI window, nothing but `python build.py` needed.
+    Portable ZIP is checked by default. dufs is tiny, so Windows outputs always bundle
+    it -- there is no checkbox for that any more."""
+    options = [row[:] for row in _BUILD_OPTIONS]   # work on a fresh copy each run
+    if WIN:
+        try:
+            return _choose_build_options_arrows(options)
+        except Exception:
+            pass    # fall back to the plain numbered menu if arrow-key input isn't usable
+    return _choose_build_options_numbered(options)
 
-    frame = ttk.Frame(root, padding=18)
-    frame.pack(fill="both", expand=True)
-    ttk.Label(frame, text="Choose build outputs", font=("Segoe UI", 12, "bold")).pack(anchor="w")
-    ttk.Label(frame, text="The portable ZIP is selected by default.").pack(anchor="w", pady=(3, 8))
-    ttk.Checkbutton(frame, text="Portable ZIP (.zip)", variable=include_zip).pack(anchor="w", pady=3)
-    ttk.Checkbutton(frame, text="Windows installer (.exe)", variable=include_installer).pack(anchor="w", pady=3)
-    ttk.Checkbutton(frame, text="Android app (.apk)", variable=include_apk).pack(anchor="w", pady=3)
-    ttk.Separator(frame).pack(fill="x", pady=10)
-    ttk.Label(frame, text="dufs (about 2 MB) is always bundled with Windows outputs.",
-             foreground="#555").pack(anchor="w")
 
-    buttons = ttk.Frame(frame)
-    buttons.pack(fill="x", side="bottom", pady=(15, 0))
+def _render_build_menu(options, idx=None):
+    print(f"\n{C_BOLD}Build Handova{C_RESET}")
+    print(f"{C_DIM}dufs (about 2 MB) is always bundled with Windows outputs.{C_RESET}\n")
+    for i, (_, label, checked) in enumerate(options):
+        marker = f"{C_GREEN}x{C_RESET}" if checked else " "
+        cursor = f"{C_CYAN}>{C_RESET}" if i == idx else " "
+        number = f"{i + 1}. " if idx is None else ""
+        print(f" {cursor} [{marker}] {number}{label}")
+    print()
 
-    def start_build():
-        if not include_zip.get() and not include_installer.get() and not include_apk.get():
-            messagebox.showinfo("Choose an output", "Select at least one build output.", parent=root)
-            return
-        result.update(cancelled=False, include_zip=include_zip.get(),
-                      include_installer=include_installer.get(), include_apk=include_apk.get())
-        root.destroy()
 
-    ttk.Button(buttons, text="Cancel", command=root.destroy).pack(side="right")
-    ttk.Button(buttons, text="Build", command=start_build).pack(side="right", padx=(0, 8))
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
-    root.mainloop()
-    return None if result["cancelled"] else result
+def _choose_build_options_arrows(options):
+    """Windows-only arrow-key menu: Up/Down to move, Space to toggle, Enter to build, Esc to cancel."""
+    import msvcrt
+
+    idx = 0
+
+    def redraw():
+        os.system("cls")
+        print(f"{C_DIM}Up/Down to move, Space to toggle, Enter to build, Esc to cancel{C_RESET}")
+        _render_build_menu(options, idx)
+
+    redraw()
+    while True:
+        ch = msvcrt.getch()
+        if ch in (b"\xe0", b"\x00"):            # arrow-key prefix
+            ch2 = msvcrt.getch()
+            if ch2 == b"H":                      # up
+                idx = (idx - 1) % len(options)
+            elif ch2 == b"P":                    # down
+                idx = (idx + 1) % len(options)
+            redraw()
+        elif ch == b" ":
+            options[idx][2] = not options[idx][2]
+            redraw()
+        elif ch in (b"\r", b"\n"):
+            if not any(o[2] for o in options):
+                print(f"{C_YELLOW}Select at least one output.{C_RESET}")
+                msvcrt.getch()
+                redraw()
+                continue
+            return {key: checked for key, _, checked in options}
+        elif ch == b"\x1b":                      # Esc
+            return None
+
+
+def _choose_build_options_numbered(options):
+    """Plain terminal fallback for anything without arrow-key input: type a number to
+    toggle, Enter with no number to build, 'q' to cancel. Works over any terminal or SSH."""
+    while True:
+        _render_build_menu(options)
+        print("Type a number to toggle, Enter to build with the current selection, or 'q' to cancel.")
+        choice = input("> ").strip().lower()
+        if choice == "q":
+            return None
+        if choice == "":
+            if not any(o[2] for o in options):
+                print("Select at least one output.")
+                continue
+            return {key: checked for key, _, checked in options}
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            options[int(choice) - 1][2] = not options[int(choice) - 1][2]
+        else:
+            print(f"Not a valid choice: {choice!r}")
 
 
 def find_iscc():
@@ -186,8 +341,8 @@ def make_windows_installer(app_dir, version=APP_VERSION):
     os.makedirs(APP_BUILD, exist_ok=True)
     icon_dir, ico = prepare_windows_icon()
     try:
-        subprocess.check_call([iscc, "/Q", f"/DAppVersion={version}", f"/DSourceDir={app_dir}",
-                               f"/DOutputDir={dist}", f"/DIconFile={ico}", INNO_SCRIPT])
+        run_step([iscc, "/Q", f"/DAppVersion={version}", f"/DSourceDir={app_dir}",
+                 f"/DOutputDir={dist}", f"/DIconFile={ico}", INNO_SCRIPT], label="Inno Setup")
     finally:
         shutil.rmtree(icon_dir, ignore_errors=True)
     return os.path.join(dist, "Handova-Setup.exe")
@@ -274,11 +429,12 @@ def build_android_apk(dry_run=False):
         sys.exit("Android build script not found: " + script)
     cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-DistDir", APP_DIST]
     target = os.path.join(APP_DIST, "Handova-android-release.apk")
-    print("\nAndroid APK build ->", target)
     if dry_run:
+        print("\nAndroid APK build ->", target)
         print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
         return
-    subprocess.check_call(cmd, cwd=HERE)
+    run_step(cmd, cwd=HERE, label="Android APK build")
+    print("APK ->", target)
 
 
 def main():
@@ -371,13 +527,30 @@ def main():
         build_android_apk(dry_run=a.dry_run)
         return
 
+    steps = ["Clean previous build output"]
+    if not a.skip_install:
+        steps.append("Install Python dependencies")
+    steps.append("Build the Windows app (PyInstaller)")
+    steps.append("Trim unused Tcl/Tk data")
+    if a.include_zip:
+        steps.append("Package portable ZIP")
+    if a.include_installer:
+        steps.append("Build Windows installer")
+    if a.include_apk:
+        steps.append("Build Android APK")
+    stages = Stages(steps, enabled=not a.dry_run)
+
+    stages.start()
     if not a.dry_run:
         clean_build_outputs()
+    stages.done()
 
     if not a.skip_install and not a.dry_run:
+        stages.start()
         install = [sys.executable, "-m", "pip", "install", "-r", os.path.join(HERE, "requirements.txt")]
         install.append("pyinstaller")
-        subprocess.check_call(install)
+        run_step(install, cwd=HERE, label="pip install")
+        stages.done()
 
     os.makedirs(APP_DIST, exist_ok=True)
     os.makedirs(APP_BUILD, exist_ok=True)
@@ -404,13 +577,15 @@ def main():
         cmd += ["--exclude-module", unused]
     cmd.append(os.path.join(HERE, "app.py"))
     app_dir = os.path.join(APP_DIST, "Handova")
-    print("\n" + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
     if a.dry_run:
+        print("\n" + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
         if a.include_apk:
             build_android_apk(dry_run=True)
         return
+
+    stages.start()
     try:
-        subprocess.check_call(cmd, cwd=HERE)
+        run_step(cmd, cwd=HERE, label="PyInstaller")
         remove_legacy_qrscan(app_dir)
         if rc:                                            # beside the exe, not inside _internal
             os.makedirs(os.path.join(app_dir, "bin"), exist_ok=True)
@@ -418,10 +593,12 @@ def main():
     finally:
         if icon_temp_dir is not None:
             shutil.rmtree(icon_temp_dir, ignore_errors=True)
+    stages.done()
+
+    stages.start()
     contents_dir = app_dir if a.layout == "flat" else os.path.join(app_dir, "_internal")
     freed = prune_bundle(contents_dir)
-    if freed:
-        print(f"Removed unused Tcl/Tk data: {freed / 1048576:.2f} MiB")
+    stages.done(f"freed {freed / 1048576:.2f} MiB" if freed else "nothing to trim")
     print_size_report(app_dir)
     refresh_windows_explorer_icon(os.path.join(app_dir, "Handova.exe"))
     stale_onefile = os.path.join(APP_DIST, "Handova.exe")
@@ -430,18 +607,28 @@ def main():
             os.remove(stale_onefile)
         except OSError:
             print("Close the old dist\\Handova.exe to remove that obsolete one-file build.")
-    print("\nDone ->", os.path.join(app_dir, "Handova" + (".exe" if WIN else "")))
+    print(f"\n{C_GREEN}Done ->{C_RESET}", os.path.join(app_dir, "Handova" + (".exe" if WIN else "")))
     print("dufs:", "included in the app folder" if rc else "NOT bundled (--no-bundle was used; install dufs separately)")
-    zip_path = make_portable_zip(app_dir)
-    installer = make_windows_installer(app_dir, a.version) if a.include_installer else None
+
     if a.include_zip:
+        stages.start()
+        zip_path = make_portable_zip(app_dir)
+        stages.done()
         print("ZIP package ->", zip_path)
     else:
+        zip_path = make_portable_zip(app_dir)
         os.remove(zip_path)
-    if installer:
+
+    if a.include_installer:
+        stages.start()
+        installer = make_windows_installer(app_dir, a.version)
+        stages.done()
         print("Installer ->", installer)
+
     if a.include_apk:
+        stages.start()
         build_android_apk(dry_run=a.dry_run)
+        stages.done()
 
 
 if __name__ == "__main__":

@@ -460,6 +460,8 @@ final class Downloader {
                         mine += n;
                     }
                 }
+                // A file removed on the sender mid-transfer can end the body early: never keep a partial file as complete.
+                if (len > 0 && mine != len) throw new IOException("The sender stopped before the file finished");
                 d.finish(out);
                 finished = true;
                 return "ok";

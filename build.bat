@@ -1,9 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-REM  build.bat            -> opens clickable choices; ZIP only is selected by default
-REM  build.bat bundle     -> opens choices with dufs bundling enabled
-REM  build.bat nobundle   -> opens choices with dufs bundling disabled
+REM  build.bat            -> opens a terminal menu; ZIP only is selected by default
+REM  build.bat bundle     -> opens the terminal menu with dufs bundling enabled
+REM  build.bat nobundle   -> opens the terminal menu with dufs bundling disabled
 REM  build.bat zip        -> rebuild the EXE and create a ZIP with dufs.exe in bin\
 REM  build.bat installer  -> build Handova-Setup.exe (Inno Setup is installed with winget if missing)
 REM  build.bat package    -> ZIP the existing dist\Handova folder without rebuilding

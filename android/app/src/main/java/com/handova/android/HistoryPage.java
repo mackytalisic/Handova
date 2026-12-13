@@ -64,10 +64,6 @@ final class HistoryPage {
         root = Ui.vertical(a);
         LinearLayout head = Ui.vertical(a);
         head.setPadding(Ui.dp(a, 16), Ui.dp(a, 6), Ui.dp(a, 16), Ui.dp(a, 8));
-        head.addView(Ui.text(a, "History", 28, Ui.TEXT, true));
-        head.addView(Ui.text(a, "Everything you sent and received, saved on this phone.", 13, Ui.MUTED, false),
-                Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 14));
-
         LinearLayout seg = Ui.horizontal(a);
         seg.setBackground(Ui.shape(a, Ui.CARD2, 12, Ui.LINE));
         seg.setPadding(Ui.dp(a, 3), Ui.dp(a, 3), Ui.dp(a, 3), Ui.dp(a, 3));
@@ -230,7 +226,7 @@ final class HistoryPage {
 
     void onShow() {
         visible = true;
-        refresh(true);
+        refresh(false);                           // only rebuild when the history actually changed
         ui.removeCallbacks(poll);
         ui.postDelayed(poll, 1500);
     }

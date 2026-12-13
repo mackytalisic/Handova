@@ -57,7 +57,9 @@ public class ShareService extends Service {
     static final String ACTION_STOP = "com.handova.android.STOP";
     static final String ACTION_STOP_ALL = "com.handova.android.STOP_ALL";
     static final String ACTION_UPDATE = "com.handova.android.UPDATE";
+    static final String ACTION_ADDR = "com.handova.android.ADDR";
     static final int NOTE = 412;
+    static final String LOOPBACK = "127.0.0.1";
     static final String CHANNEL = "handova";
 
     // ------------------------------------------------------------------ shared state (read by the UI)
@@ -101,12 +103,22 @@ public class ShareService extends Service {
         int missing;
     }
 
+    /** One listening address of a share; each can be switched off on its own. */
+    static class Listener {
+        final String ip;
+        volatile ServerSocket ss;
+        volatile boolean on;
+        volatile String err = "";
+        Listener(String ip) { this.ip = ip; }
+    }
+
     static class Live {
         final String id, name, pin, host, via;
         final int port;
         final ArrayList<Store.Item> items;
         volatile String state = "starting";           // starting | running
-        ServerSocket server;
+        final java.util.concurrent.CopyOnWriteArrayList<Listener> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ArrayList<String> ips = new ArrayList<>();     // addresses to listen on at start
         volatile Index index = new Index();
         final Object lock = new Object();
         final Object itemUpdateLock = new Object();
@@ -180,7 +192,7 @@ public class ShareService extends Service {
         l.tunnel = null;
     }
 
-    static void start(Context c, Store.Share s, String host, String via) {
+    static void start(Context c, Store.Share s, String host, String via, ArrayList<String> ips) {
         Intent i = new Intent(c, ShareService.class).setAction(ACTION_START);
         ArrayList<String> uris = new ArrayList<>(), names = new ArrayList<>();
         boolean[] dirs = new boolean[s.items.size()];
@@ -191,13 +203,18 @@ public class ShareService extends Service {
             dirs[k] = it.dir;
         }
         i.putExtra("id", s.id).putExtra("name", s.name).putExtra("pin", s.pin).putExtra("port", s.portNumber())
-                .putExtra("host", host).putExtra("via", via).putExtra("link", s.publicLink).putStringArrayListExtra("uris", uris)
+                .putStringArrayListExtra("ips", ips).putExtra("host", host).putExtra("via", via).putExtra("link", s.publicLink).putStringArrayListExtra("uris", uris)
                 .putStringArrayListExtra("names", names).putExtra("dirs", dirs);
         c.startForegroundService(i);
     }
 
     static void stop(Context c, String id) {
         c.startService(new Intent(c, ShareService.class).setAction(ACTION_STOP).putExtra("id", id));
+    }
+
+    /** Turns one address of a running share on or off without touching the others. */
+    static void setAddress(Context c, String id, String ip, boolean on) {
+        c.startService(new Intent(c, ShareService.class).setAction(ACTION_ADDR).putExtra("id", id).putExtra("ip", ip).putExtra("on", on));
     }
 
     static void update(Context c, Store.Share s) {
@@ -232,6 +249,9 @@ public class ShareService extends Service {
             stopShare(i.getStringExtra("id"));
         } else if (ACTION_START.equals(action)) {
             startShare(i);
+        } else if (ACTION_ADDR.equals(action)) {
+            Live l = LIVE.get(i.getStringExtra("id"));
+            if (l != null) toggleAddress(l, i.getStringExtra("ip"), i.getBooleanExtra("on", true));
         } else if (ACTION_UPDATE.equals(action)) {
             updateShare(i);
         }
@@ -329,6 +349,9 @@ public class ShareService extends Service {
         }
         final Live l = new Live(id, i.getStringExtra("name"), i.getStringExtra("pin"), i.getIntExtra("port", Store.DEFAULT_PORT),
                 i.getStringExtra("host"), i.getStringExtra("via"), items);
+        ArrayList<String> ips = i.getStringArrayListExtra("ips");
+        if (ips != null) l.ips.addAll(ips);
+        if (l.ips.isEmpty() && l.host != null && !l.host.isEmpty()) l.ips.add(l.host);
         l.wantLink = i.getBooleanExtra("link", false);
         LIVE.put(id, l);
         acquireLocks();
@@ -337,14 +360,28 @@ public class ShareService extends Service {
     }
 
     private void run(Live l) {
-        try {
-            ServerSocket ss = new ServerSocket();
-            ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(l.port), 50);
-            l.server = ss;
-        } catch (Exception e) {
-            ERRORS.put(l.id, "Port " + l.port + " is not available (" + (e.getMessage() == null ? "in use" : e.getMessage()) + ").");
+        StringBuilder errs = new StringBuilder();
+        for (String ip : l.ips) {
+            String e = openListener(l, ip);
+            if (e != null) errs.append(errs.length() > 0 ? " " : "").append(ip).append(": ").append(e);
+        }
+        boolean any = false;
+        for (Listener x : l.listeners) if (x.on) any = true;
+        if (any) {
+            String le = openListener(l, LOOPBACK);
+            if (le != null && l.ips.isEmpty()) {
+                ERRORS.put(l.id, "Port " + l.port + " is not available (" + le + ").");
+                LIVE.remove(l.id);
+                l.stop = true;
+                afterStop();
+                return;
+            }
+        }          // lets the public link (Cloudflare) reach the share on this phone
+        if (!any && l.ips.isEmpty() && l.wantLink) any = true;   // public link only: just the loopback listener below
+        if (!any) {
+            ERRORS.put(l.id, "Port " + l.port + " is not available (" + (errs.length() == 0 ? "no address" : errs) + ").");
             LIVE.remove(l.id);
+            l.stop = true;
             afterStop();
             return;
         }
@@ -352,9 +389,39 @@ public class ShareService extends Service {
         l.state = "running";
         if (l.wantLink && !l.stop) startLink(getApplicationContext(), l.id);
         pool.execute(() -> watch(l));
+    }
+
+    /** Binds one address and starts accepting on it. Returns an error text, or null. */
+    private String openListener(final Live l, String ip) {
+        Listener x = null;
+        for (Listener o : l.listeners) if (o.ip.equals(ip)) x = o;
+        if (x == null) {
+            x = new Listener(ip);
+            l.listeners.add(x);
+        }
+        final Listener lis = x;
+        if (lis.on) return null;
         try {
-            while (!l.stop) {
-                final Socket s = l.server.accept();
+            ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(java.net.InetAddress.getByName(ip), l.port), 50);
+            lis.ss = ss;
+            lis.err = "";
+            lis.on = true;
+        } catch (Exception e) {
+            lis.err = e.getMessage() == null ? "in use" : e.getMessage();
+            lis.on = false;
+            return lis.err;
+        }
+        pool.execute(() -> accept(l, lis));
+        return null;
+    }
+
+    private void accept(final Live l, final Listener lis) {
+        ServerSocket ss = lis.ss;
+        try {
+            while (!l.stop && lis.on) {
+                final Socket s = ss.accept();
                 l.sockets.add(s);
                 pool.execute(() -> {
                     try {
@@ -370,17 +437,50 @@ public class ShareService extends Service {
                 });
             }
         } catch (Exception e) {
-            if (!l.stop) {
-                ERRORS.put(l.id, "The share on port " + l.port + " stopped unexpectedly.");
-                LIVE.remove(l.id);
+            if (!l.stop && lis.on) {
+                lis.err = "stopped unexpectedly";
+                lis.on = false;
+                checkAnyListener(l);
             }
         } finally {
             try {
-                l.server.close();
+                ss.close();
             } catch (Exception ignored) {
             }
         }
-        afterStop();
+    }
+
+    private void checkAnyListener(Live l) {
+        for (Listener x : l.listeners) if (x.on && !LOOPBACK.equals(x.ip)) return;
+        Tunnel t = l.tunnel;
+        if (t != null && (t.state() == Tunnel.STARTING || t.state() == Tunnel.ON)) return;   // the public link keeps it alive
+        ERRORS.put(l.id, "The share on port " + l.port + " has no address left, so it stopped.");
+        stopShare(l.id);
+    }
+
+    private void toggleAddress(Live l, String ip, boolean on) {
+        if (ip == null || l.stop) return;
+        if (on) {
+            String e = openListener(l, ip);
+            if (e != null) l.event = ip + ": " + e;
+            return;
+        }
+        for (Listener x : l.listeners) {
+            if (!x.ip.equals(ip)) continue;
+            x.on = false;
+            try {
+                if (x.ss != null) x.ss.close();
+            } catch (Exception ignored) {
+            }
+        }
+        // Devices already connected through that address are dropped with it.
+        for (Socket s : new ArrayList<>(l.sockets)) {
+            try {
+                if (s.getLocalAddress() != null && ip.equals(s.getLocalAddress().getHostAddress())) s.close();
+            } catch (Exception ignored) {
+            }
+        }
+        checkAnyListener(l);
     }
 
     private void afterStop() {
@@ -397,9 +497,12 @@ public class ShareService extends Service {
         if (l == null) return;
         l.stop = true;
         if (l.tunnel != null) l.tunnel.stop();
-        try {
-            if (l.server != null) l.server.close();
-        } catch (Exception ignored) {
+        for (Listener x : l.listeners) {
+            x.on = false;
+            try {
+                if (x.ss != null) x.ss.close();
+            } catch (Exception ignored) {
+            }
         }
         for (Socket s : new ArrayList<>(l.sockets)) {
             try {
@@ -411,6 +514,7 @@ public class ShareService extends Service {
             l.version++;
             l.lock.notifyAll();
         }
+        afterStop();
     }
 
     // ------------------------------------------------------------------ notification + speed ticker

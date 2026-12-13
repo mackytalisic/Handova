@@ -13,7 +13,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -43,20 +42,18 @@ final class SendPage {
     private int cur;
     private final HashSet<Uri> selected = new HashSet<>();
     private final HashMap<String, String[]> addrChoice = new HashMap<>();   // share id -> {ip, via}
+    private final HashMap<String, ArrayList<String>> addrSel = new HashMap<>();   // share id -> every ip ticked for sharing
+    private LinearLayout addrRows;
+    private String addrSig = "";
     private boolean expanded;
     private boolean starting;
     private String lastShownError = "";
 
     // views
     private LinearLayout chips, itemsCard, itemRows, connCard, liveCard, devCard, devRows;
-    private TextView summary, selectAllBtn, removeBtn, clearBtn, moreBtn, addressText, addressSub, liveText, liveSub, devStats, devEvent;
+    private TextView summary, selectAllBtn, removeBtn, clearBtn, moreBtn, addressText, addressSub, devStats, devEvent;
     private TextView filesBtn, folderBtn, startBtn, stopBtn, runningBanner;
     private EditText nameField, portField, pinField;
-    private Switch linkSwitch;
-    private LinearLayout linkCard;
-    private TextView linkState, linkUrl, linkSub;
-    private View linkButtons;
-    private boolean loadingSwitch;
     private View addressBox, pinDice, deleteBtn, emptyItems, runningBannerBox, devEmpty;
 
     private static class Info {
@@ -89,11 +86,6 @@ final class SendPage {
 
     // ------------------------------------------------------------------ layout
     private void build(LinearLayout col) {
-        col.addView(Ui.text(a, "Send", 28, Ui.TEXT, true));
-        TextView sub = Ui.text(a, "Each share has its own port, PIN and files. Run as many as you like at once.", 13, Ui.MUTED, false);
-        sub.setLineSpacing(0, 1.15f);
-        col.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 14));
-
         runningBannerBox = Ui.horizontal(a);
         ((LinearLayout) runningBannerBox).setPadding(Ui.dp(a, 14), Ui.dp(a, 10), Ui.dp(a, 8), Ui.dp(a, 10));
         runningBannerBox.setBackground(Ui.shape(a, 0xff10261d, 14, 0xff1d4a37));
@@ -201,17 +193,6 @@ final class SendPage {
         pp.addView(pinCol, Ui.margins(Ui.weight(1), a, 12, 0, 0, 0));
         connCard.addView(pp, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 16));
 
-        LinearLayout linkRow = Ui.horizontal(a);
-        LinearLayout linkCol = Ui.vertical(a);
-        linkCol.addView(Ui.text(a, "Public link (Cloudflare)", 14, Ui.TEXT, true));
-        linkCol.addView(Ui.text(a, "A free https link that works from any network. Anyone with the link still needs the PIN.", 12, Ui.MUTED, false),
-                Ui.margins(Ui.lp(-1, -2), a, 0, 3, 0, 0));
-        linkRow.addView(linkCol, Ui.weight(1));
-        linkSwitch = new Switch(a);
-        linkSwitch.setOnCheckedChangeListener((b, on) -> linkToggled(on));
-        linkRow.addView(linkSwitch, Ui.margins(Ui.lp(-2, -2), a, 12, 0, 0, 0));
-        connCard.addView(linkRow, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 16));
-
         startBtn = Ui.button(a, "Start sharing", R.drawable.ic_play, Ui.PRIMARY, v -> start());
         stopBtn = Ui.button(a, "Stop sharing", R.drawable.ic_stop, Ui.DANGER_KIND, v -> stopCurrent());
         connCard.addView(startBtn, Ui.lp(-1, -2));
@@ -220,41 +201,15 @@ final class SendPage {
         connCard.addView(deleteBtn, Ui.margins(Ui.lp(-2, -2), a, 0, 8, 0, 0));
         col.addView(connCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
 
-        // live info
-        liveCard = Ui.card(a);
-        liveCard.setBackground(Ui.shape(a, 0xff10261d, 16, 0xff1d4a37));
+        // live info: a small heading, then one card per address and one for the public link
+        liveCard = Ui.vertical(a);
         LinearLayout lh = Ui.horizontal(a);
         lh.addView(Ui.dot(a, Ui.OK, 8), Ui.margins(Ui.lp(Ui.dp(a, 8), Ui.dp(a, 8)), a, 0, 0, 10, 0));
         lh.addView(Ui.text(a, "Sharing now", 14, Ui.OK, true));
-        liveCard.addView(lh);
-        liveText = Ui.text(a, "", 20, Ui.TEXT, true);
-        liveText.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
-        liveCard.addView(liveText, Ui.margins(Ui.lp(-1, -2), a, 0, 12, 0, 0));
-        liveSub = Ui.text(a, "", 12, Ui.MUTED, false);
-        liveSub.setLineSpacing(0, 1.2f);
-        liveCard.addView(liveSub, Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 14));
-        LinearLayout lb = Ui.horizontal(a);
-        lb.addView(Ui.button(a, "Copy", R.drawable.ic_copy, Ui.GHOST, v -> copyInfo()), Ui.weight(1));
-        lb.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> showQr()), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
-        liveCard.addView(lb);
-        col.addView(liveCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
-
-        linkCard = Ui.card(a);
-        linkCard.addView(Ui.text(a, "Public link", 16, Ui.TEXT, true));
-        linkState = Ui.text(a, "", 12, Ui.MUTED, false);
-        linkState.setLineSpacing(0, 1.2f);
-        linkCard.addView(linkState, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 0));
-        linkUrl = Ui.text(a, "", 15, Ui.TEXT, true);
-        linkUrl.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
-        linkCard.addView(linkUrl, Ui.margins(Ui.lp(-1, -2), a, 0, 10, 0, 0));
-        linkSub = Ui.text(a, "", 12, Ui.MUTED, false);
-        linkCard.addView(linkSub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 12));
-        LinearLayout lbs = Ui.horizontal(a);
-        lbs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> copyLink()), Ui.weight(1));
-        lbs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> showLinkQr()), Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
-        linkButtons = lbs;
-        linkCard.addView(lbs);
-        col.addView(linkCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 12));
+        liveCard.addView(lh, Ui.margins(Ui.lp(-1, -2), a, 4, 0, 0, 10));
+        addrRows = Ui.vertical(a);
+        liveCard.addView(addrRows, Ui.lp(-1, -2));
+        col.addView(liveCard, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 4));
 
         // devices
         devCard = Ui.card(a);
@@ -286,10 +241,23 @@ final class SendPage {
         if (ShareService.isRunning(s.id)) ShareService.update(a, s);
     }
 
+    private ArrayList<Net.Addr> addrCache = new ArrayList<>();
+    private long addrCacheAt;
+
+    /** Interface enumeration is slow; doing it every second on the UI thread caused jank, so reuse it for a few seconds. */
+    private ArrayList<Net.Addr> cachedAddrs() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (addrCacheAt == 0 || now - addrCacheAt > 5000) {
+            addrCache = Net.localAddrs();
+            addrCacheAt = now;
+        }
+        return addrCache;
+    }
+
     private String[] addr() {
         Store.Share s = share();
         String[] c = addrChoice.get(s.id);
-        ArrayList<Net.Addr> all = Net.localAddrs();
+        ArrayList<Net.Addr> all = cachedAddrs();
         if (c != null) {
             boolean still = false;
             for (Net.Addr d : all) if (d.ip.equals(c[0])) still = true;
@@ -335,9 +303,6 @@ final class SendPage {
         nameField.setText(s.name);
         portField.setText(s.port);
         pinField.setText(s.pin);
-        loadingSwitch = true;
-        linkSwitch.setChecked(s.publicLink);
-        loadingSwitch = false;
         selected.clear();
         expanded = false;
         starting = false;
@@ -541,9 +506,13 @@ final class SendPage {
             f.missing = missing;
             f.at = System.currentTimeMillis();
             f.busy = false;
-            ui.post(() -> {
-                if (visible) renderItems();
-            });
+            if (!itemsRenderQueued) {
+                itemsRenderQueued = true;
+                ui.postDelayed(() -> {
+                    itemsRenderQueued = false;
+                    if (visible) renderItems();
+                }, 150);                          // several items finishing together rebuild the list once
+            }
         });
     }
 
@@ -568,7 +537,7 @@ final class SendPage {
 
     private void renderItems() {
         Store.Share s = share();
-        boolean running = ShareService.isRunning(s.id) || starting;
+        boolean running = starting;                 // live shares can still be edited
         itemRows.removeAllViews();
         int n = s.items.size();
         long total = 0;
@@ -669,13 +638,30 @@ final class SendPage {
     }
 
     // ------------------------------------------------------------------ run
+    private ArrayList<String> selectedIps() {
+        ArrayList<String> sel = addrSel.get(share().id);
+        if (sel == null) {
+            sel = new ArrayList<>();
+            String[] c = addr();
+            if (c != null) sel.add(c[0]);
+        }
+        return sel;
+    }
+
     private void pickAddress() {
-        if (ShareService.isRunning(share().id)) return;
-        String[] c = addr();
-        Dialogs.addressPicker(a, c == null ? "" : c[0], choice -> {
-            addrChoice.put(share().id, choice);
-            refreshState();
-        });
+        if (ShareService.isRunning(share().id) || starting) return;
+        addrCacheAt = 0;
+        Dialogs.addressMulti(a, "Your addresses", "Use these", selectedIps(), share().publicLink, (list, link) -> applyAddressChoice(list, link));
+    }
+
+    private void applyAddressChoice(ArrayList<Net.Addr> list, boolean link) {
+        share().publicLink = link;
+        save();
+        ArrayList<String> ips = new ArrayList<>();
+        for (Net.Addr d : list) ips.add(d.ip);
+        addrSel.put(share().id, ips);
+        if (!list.isEmpty()) addrChoice.put(share().id, new String[]{list.get(0).ip, "  " + list.get(0).label});
+        refreshState();
     }
 
     private void openGenerator() {
@@ -706,14 +692,20 @@ final class SendPage {
             Ui.toast(a, "None of this share's files or folders exist any more");
             return;
         }
-        final String[] ad = addr();
-        if (ad == null) {
+        addrCacheAt = 0;
+        if (addr() == null && !s.publicLink) {
             Ui.toast(a, "No network found. Connect to Wi-Fi or turn on the hotspot first");
             return;
         }
-        starting = true;
-        refreshState();
-        a.withNotifications(() -> ShareService.start(a, s, ad[0], ad[1]));
+        // Ask which addresses to share on (several can be ticked), like the PC does.
+        Dialogs.addressMulti(a, "Share on which addresses?", "Start sharing", selectedIps(), s.publicLink, (list, link) -> {
+            applyAddressChoice(list, link);
+            final ArrayList<String> ips = new ArrayList<>(addrSel.get(s.id));
+            final String[] ad = ips.isEmpty() ? new String[]{"", ""} : addrChoice.get(s.id);   // no address = public link only
+            starting = true;
+            refreshState();
+            a.withNotifications(() -> ShareService.start(a, s, ad[0], ad[1], ips));
+        });
     }
 
     private void stopCurrent() {
@@ -722,70 +714,33 @@ final class SendPage {
                 () -> ShareService.stop(a, s.id));
     }
 
-    private void linkToggled(boolean on) {
-        if (loadingSwitch) return;
+    private void setLink(ShareService.Live l, boolean on) {
         Store.Share s = share();
-        s.publicLink = on;
-        save();
         if (on) {
             String why = Tunnel.unavailableReason(a);
             if (why != null) {
-                loadingSwitch = true;
-                linkSwitch.setChecked(false);
-                loadingSwitch = false;
-                s.publicLink = false;
-                save();
                 Ui.info(a, "Public link not available", why);
                 return;
             }
         }
-        if (ShareService.isRunning(s.id)) {
-            if (on) ShareService.startLink(a, s.id);
-            else ShareService.stopLink(s.id);
-            refreshState();
+        s.publicLink = on;
+        save();
+        if (on) {
+            ShareService.startLink(a, l.id);
+        } else {
+            ShareService.stopLink(l.id);
+            boolean anyAddr = false;
+            for (ShareService.Listener o : l.listeners) if (o.on && !ShareService.LOOPBACK.equals(o.ip)) anyAddr = true;
+            if (!anyAddr) ShareService.stop(a, l.id);          // link was the only way in
         }
+        refreshState();
     }
 
-    private void copyLink() {
-        ShareService.Live l = ShareService.LIVE.get(share().id);
-        if (l != null && l.tunnel != null && !l.tunnel.url().isEmpty()) Dialogs.copy(a, "Handova", l.tunnel.url());
-    }
-
-    private void showLinkQr() {
-        ShareService.Live l = ShareService.LIVE.get(share().id);
-        if (l != null && l.tunnel != null && !l.tunnel.url().isEmpty()) Dialogs.showLinkQr(a, l.tunnel.url(), l.pin, l.name);
-    }
-
-    private void renderLink(ShareService.Live l) {
-        Tunnel t = l == null ? null : l.tunnel;
-        boolean show = l != null && (t != null || share().publicLink);
-        linkCard.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (!show) return;
-        if (t == null) {
-            linkState.setText("Not created yet");
-            linkState.setTextColor(Ui.MUTED);
-            linkUrl.setText("");
-            linkSub.setText("");
-            linkButtons.setVisibility(View.GONE);
-            return;
-        }
-        int st = t.state();
-        linkState.setText(st == Tunnel.FAILED ? t.detail() + "\nTurn the switch off and on to try again." : t.detail());
-        linkState.setTextColor(st == Tunnel.ON ? Ui.OK : st == Tunnel.FAILED ? Ui.BAD : Ui.MUTED);
-        linkUrl.setText(t.url());
-        boolean ready = st == Tunnel.ON && !t.url().isEmpty();
-        linkSub.setText(ready ? "PIN  " + l.pin + "\nIt can take a few seconds before the link opens on the other device." : "");
-        linkButtons.setVisibility(ready ? View.VISIBLE : View.GONE);
-    }
-
-    private void copyInfo() {
-        ShareService.Live l = ShareService.LIVE.get(share().id);
-        if (l != null) Dialogs.copy(a, "Handova", l.host + ":" + l.port + " " + l.pin);
-    }
-
-    private void showQr() {
-        ShareService.Live l = ShareService.LIVE.get(share().id);
-        if (l != null) Dialogs.showQr(a, l.host, l.port, l.pin, l.name);
+    /** The address shown/copied: the share's main one, or the first still listening if that one was stopped. */
+    private String mainHost(ShareService.Live l) {
+        for (ShareService.Listener x : l.listeners) if (x.on && x.ip.equals(l.host)) return l.host;
+        for (ShareService.Listener x : l.listeners) if (x.on && !ShareService.LOOPBACK.equals(x.ip)) return x.ip;
+        return l.host;
     }
 
     // ------------------------------------------------------------------ state refresh
@@ -810,16 +765,17 @@ final class SendPage {
         portField.setEnabled(!busy);
         pinField.setEnabled(!busy);
         Ui.enable(pinDice, !busy);
-        Ui.enable(addressBox, !running);
+        Ui.enable(addressBox, !busy);
         startBtn.setVisibility(running ? View.GONE : View.VISIBLE);
         stopBtn.setVisibility(running ? View.VISIBLE : View.GONE);
         startBtn.setText(starting ? "Starting…" : "Start sharing");
         Ui.enable(startBtn, !starting);
-        renderLink(l);
 
-        String[] c = running ? new String[]{l.host, l.via == null ? "" : l.via} : addr();
+        String[] c = running ? new String[]{mainHost(l), l.via == null ? "" : l.via} : addr();
+        boolean linkOnly = !running && share().publicLink && addrSel.get(s.id) != null && addrSel.get(s.id).isEmpty();
+        if (linkOnly) c = new String[]{"Public link only", "  Cloudflare · uses Internet data"};
         addressText.setText(c == null ? "No network found" : c[0]);
-        addressSub.setText(c == null ? "Connect to Wi-Fi or turn on the hotspot" : c[1].trim());
+        addressSub.setText(c == null ? "Connect to Wi-Fi or turn on the hotspot" : c[1].trim() + (!running && !linkOnly && selectedIps().size() > 1 ? "  ·  +" + (selectedIps().size() - 1) + " more" : "") + (!running && !linkOnly && share().publicLink ? "  ·  + public link" : ""));
 
         int count = ShareService.activeCount();
         runningBannerBox.setVisibility(count > 1 ? View.VISIBLE : View.GONE);
@@ -828,8 +784,7 @@ final class SendPage {
         liveCard.setVisibility(running ? View.VISIBLE : View.GONE);
         devCard.setVisibility(running ? View.VISIBLE : View.GONE);
         if (running) {
-            liveText.setText(l.host + ":" + l.port);
-            liveSub.setText("PIN  " + l.pin + "\nIn a browser:  http://" + l.host + ":" + l.port + "/");
+            renderAddresses(l);
             renderDevices(l);
         }
         renderItemsEnabled();
@@ -837,12 +792,127 @@ final class SendPage {
 
     private void renderItemsEnabled() {
         Store.Share s = share();
-        boolean busy = ShareService.isRunning(s.id) || starting;
+        boolean busy = starting;                    // items can be changed while sharing; the share refreshes by itself
         Ui.enable(filesBtn, !busy);
         Ui.enable(folderBtn, !busy);
         Ui.enable(clearBtn, !busy);
         Ui.enable(removeBtn, !busy && !selected.isEmpty());
     }
+
+    private LinearLayout shareCard(boolean on) {
+        LinearLayout c = Ui.vertical(a);
+        c.setPadding(Ui.dp(a, 16), Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14));
+        c.setBackground(on ? Ui.shape(a, 0xff10261d, 16, 0xff1d4a37) : Ui.shape(a, Ui.CARD, 16, Ui.LINE));
+        return c;
+    }
+
+    private TextView smallBtn(String label, int icon, int kind, View.OnClickListener l) {
+        TextView b = Ui.button(a, label, icon, kind, l);
+        b.setMinHeight(Ui.dp(a, 40));
+        return b;
+    }
+
+    private void renderAddresses(final ShareService.Live l) {
+        ArrayList<Net.Addr> all = cachedAddrs();
+        ArrayList<String> ips = new ArrayList<>();
+        for (ShareService.Listener x : l.listeners) if (!ShareService.LOOPBACK.equals(x.ip)) ips.add(x.ip);
+        for (Net.Addr d : all) if (!ips.contains(d.ip)) ips.add(d.ip);
+        final Tunnel tun = l.tunnel;
+        StringBuilder sg = new StringBuilder().append(System.identityHashCode(l)).append('#').append(l.port).append('#').append(l.pin).append('#');
+        for (String ip : ips) {
+            ShareService.Listener x = null;
+            for (ShareService.Listener o : l.listeners) if (o.ip.equals(ip)) x = o;
+            sg.append(ip).append(x != null && x.on).append(x == null ? "" : x.err).append('|');
+        }
+        sg.append("link").append(tun == null ? "-" : tun.state() + tun.url() + tun.detail());
+        if (sg.toString().equals(addrSig) && addrRows.getChildCount() > 0) return;
+        addrSig = sg.toString();
+        addrRows.removeAllViews();
+        int liveCount = 0;
+        for (ShareService.Listener o : l.listeners) if (o.on && !ShareService.LOOPBACK.equals(o.ip)) liveCount++;
+        final int liveAddrs = liveCount;
+        final boolean linkOn = tun != null && (tun.state() == Tunnel.STARTING || tun.state() == Tunnel.ON);
+
+        for (final String ip : ips) {
+            ShareService.Listener x = null;
+            for (ShareService.Listener o : l.listeners) if (o.ip.equals(ip)) x = o;
+            final boolean on = x != null && x.on;
+            String label = "";
+            for (Net.Addr d : all) if (d.ip.equals(ip)) label = d.label;
+            if (label.trim().isEmpty()) label = "Address";
+            LinearLayout card = shareCard(on);
+            LinearLayout top = Ui.horizontal(a);
+            LinearLayout names = Ui.vertical(a);
+            names.addView(Ui.oneLine(a, label.trim(), 13, on ? Ui.OK : Ui.MUTED, true));
+            TextView addrText = Ui.oneLine(a, ip + ":" + l.port, 19, on ? Ui.TEXT : Ui.MUTED, true);
+            addrText.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
+            names.addView(addrText, Ui.margins(Ui.lp(-2, -2), a, 0, 4, 0, 0));
+            top.addView(names, Ui.weight(1));
+            top.addView(smallBtn(on ? "Stop" : "Start", on ? R.drawable.ic_stop : R.drawable.ic_play, on ? Ui.DANGER_KIND : Ui.GHOST, v -> {
+                if (!on) {
+                    ShareService.setAddress(a, l.id, ip, true);
+                    return;
+                }
+                String msg = liveAddrs <= 1 && linkOn ? "Devices on " + ip + " are disconnected. The share keeps running through the public link."
+                        : liveAddrs <= 1 ? "This is the last address, so the whole share stops. Downloads in progress are cancelled."
+                        : "Devices connected through " + ip + " are disconnected. The other addresses keep working.";
+                Ui.confirm(a, "Stop " + ip + "?", msg, "Stop", true, () -> ShareService.setAddress(a, l.id, ip, false));
+            }), Ui.margins(Ui.lp(-2, -2), a, 8, 0, 0, 0));
+            card.addView(top);
+            if (on) {
+                TextView sub = Ui.text(a, "PIN  " + l.pin + "\nIn a browser:  http://" + ip + ":" + l.port + "/", 12, Ui.MUTED, false);
+                sub.setLineSpacing(0, 1.2f);
+                card.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 10, 0, 12));
+                LinearLayout bs = Ui.horizontal(a);
+                bs.addView(Ui.button(a, "Copy", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "Handova", ip + ":" + l.port + " " + l.pin)), Ui.weight(1));
+                bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showQr(a, ip, l.port, l.pin, l.name)),
+                        Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
+                card.addView(bs);
+            } else {
+                String why = x != null && !x.err.isEmpty() ? "Could not start: " + x.err : "Off";
+                card.addView(Ui.text(a, why, 12, x != null && !x.err.isEmpty() ? Ui.BAD : Ui.MUTED, false), Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 0));
+            }
+            addrRows.addView(card, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 10));
+        }
+
+        // Public link (Cloudflare): its own card, same layout
+        LinearLayout lc = shareCard(linkOn);
+        LinearLayout ltop = Ui.horizontal(a);
+        LinearLayout lnames = Ui.vertical(a);
+        lnames.addView(Ui.oneLine(a, "Public link", 13, linkOn ? Ui.OK : Ui.MUTED, true));
+        lnames.addView(Ui.oneLine(a, "Cloudflare · any network", 16, linkOn ? Ui.TEXT : Ui.MUTED, true), Ui.margins(Ui.lp(-2, -2), a, 0, 4, 0, 0));
+        ltop.addView(lnames, Ui.weight(1));
+        ltop.addView(smallBtn(linkOn ? "Stop" : "Start", linkOn ? R.drawable.ic_stop : R.drawable.ic_play, linkOn ? Ui.DANGER_KIND : Ui.GHOST,
+                v -> setLink(l, !linkOn)), Ui.margins(Ui.lp(-2, -2), a, 8, 0, 0, 0));
+        lc.addView(ltop);
+        if (tun == null) {
+            lc.addView(Ui.text(a, "Off", 12, Ui.MUTED, false), Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 0));
+        } else {
+            int st = tun.state();
+            final boolean ready = st == Tunnel.ON && !tun.url().isEmpty();
+            TextView state = Ui.text(a, st == Tunnel.FAILED ? tun.detail() + "\nTap Start to try again." : tun.detail(), 12,
+                    st == Tunnel.ON ? Ui.OK : st == Tunnel.FAILED ? Ui.BAD : Ui.MUTED, false);
+            state.setLineSpacing(0, 1.2f);
+            lc.addView(state, Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 0));
+            if (ready) {
+                TextView url = Ui.text(a, tun.url(), 14, Ui.TEXT, true);
+                url.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
+                lc.addView(url, Ui.margins(Ui.lp(-1, -2), a, 0, 8, 0, 0));
+                TextView sub = Ui.text(a, "PIN  " + l.pin + "\nIt can take a few seconds before the link opens on the other device.", 12, Ui.MUTED, false);
+                sub.setLineSpacing(0, 1.2f);
+                lc.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 12));
+                LinearLayout bs = Ui.horizontal(a);
+                bs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "Handova", tun.url() + " " + l.pin)), Ui.weight(1));
+                bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showLinkQr(a, tun.url(), l.pin, l.name)),
+                        Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
+                lc.addView(bs);
+            }
+        }
+        addrRows.addView(lc, Ui.margins(Ui.lp(-1, -2), a, 0, 0, 0, 4));
+    }
+
+    private boolean itemsRenderQueued;
+    private String devSig = "";
 
     private void renderDevices(final ShareService.Live l) {
         long now = System.currentTimeMillis();
@@ -853,6 +923,14 @@ final class SendPage {
             }
         });
         devStats.setText("↑ " + Store.human((long) l.totalSpeed) + "/s · " + Store.human(l.totalBytes) + " sent · " + l.online() + " online");
+        StringBuilder sg = new StringBuilder(devStats.getText()).append(System.identityHashCode(l));
+        for (ShareService.Client c : list) {
+            sg.append('|').append(c.ip).append(l.blocked.contains(c.ip)).append(c.active.size()).append(c.bytes).append(c.files)
+                    .append((long) c.speed).append(c.viaLink).append(c.last / 5000);
+            for (ShareService.Active x : c.active.values()) sg.append(x.name).append(x.done * 100 / Math.max(1, x.total));
+        }
+        if (sg.toString().equals(devSig) && devRows.getChildCount() > 0) return;
+        devSig = sg.toString();
         devRows.removeAllViews();
         devEmpty.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
         for (final ShareService.Client c : list) {
@@ -925,7 +1003,10 @@ final class SendPage {
 
     void onShow() {
         visible = true;
-        for (Info i : infos.values()) i.at = 0;
+        addrCacheAt = 0;
+        devSig = "";
+        addrSig = "";
+        // Do not re-measure every item on each page switch (folder walks are slow); measure() refreshes stale ones itself.
         refreshAll();
         ui.removeCallbacks(poll);
         ui.postDelayed(poll, 1000);
@@ -934,7 +1015,10 @@ final class SendPage {
     void onHide() {
         visible = false;
         ui.removeCallbacks(poll);
-        commit();
+        Store.Share cs = share();
+        boolean changed = !nameField.getText().toString().trim().equals(cs.name) || !portField.getText().toString().trim().equals(cs.port)
+                || !pinField.getText().toString().trim().equals(cs.pin);
+        if (changed) commit();                    // saving on every page switch caused lag
     }
 
     void destroy() {

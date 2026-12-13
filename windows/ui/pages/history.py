@@ -50,10 +50,13 @@ class HistoryPage(ctk.CTkFrame):
         self._seen = -1
         page_header(self, "History", "Everything you sent and received, saved on this PC. Search, filter by result, "
                     "or double-click a download to open its folder.")
-        self.seg = ctk.CTkSegmentedButton(self, values=["Sent", "Received"], command=self.switch, height=CTL_H,
-                                          font=F(13))
-        self.seg.set("Sent")
-        self.seg.pack(anchor="w", pady=(0, 12))
+        self.kind = "sent"
+        self._labels = self._seg_labels()
+        # Wider, roomier switch with a padded track; each side shows how many entries it holds.
+        self.seg = ctk.CTkSegmentedButton(self, values=list(self._labels.values()), command=self.switch, height=CTL_H + 8,
+                                          width=300, border_width=4, font=F(13, True))
+        self.seg.set(self._labels["sent"])
+        self.seg.pack(anchor="w", pady=(0, 14))
         for kind in ("sent", "received"):
             self.panels[kind] = self._panel(kind)
         self.switch("Sent")
@@ -99,16 +102,29 @@ class HistoryPage(ctk.CTkFrame):
         return {"box": box, "tree": tree, "ph": ph, "count": count, "note": note, "search": search,
                 "filter": flt, "open": open_btn}
 
+    def _seg_labels(self):
+        out = {}
+        for kind, name in (("sent", "Sent"), ("received", "Received")):
+            n = len(self.items[kind])
+            out[kind] = f"{name}  ·  {n}" if n else name
+        return out
+
     def switch(self, v):
+        self.kind = v.split()[0].lower()
         for p in self.panels.values():
             p["box"].pack_forget()
-        self.panels[v.lower()]["box"].pack(fill="both", expand=True)
+        self.panels[self.kind]["box"].pack(fill="both", expand=True)
 
     def refresh(self):
         self._seen = HIST.version
         for kind in ("sent", "received"):
             self.items[kind] = HIST.items(kind)
             self.apply_filter(kind)
+        labels = self._seg_labels()
+        if labels != self._labels:                      # keep the counts on the switch current
+            self._labels = labels
+            self.seg.configure(values=list(labels.values()))
+            self.seg.set(labels[self.kind])
 
     @staticmethod
     def _values(kind, e):
