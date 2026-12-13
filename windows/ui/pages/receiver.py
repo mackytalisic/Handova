@@ -71,6 +71,7 @@ def _connection_route(host, port):
 
 class ReceiverPage(ctk.CTkFrame):
     DUMMY = "::dummy"
+    SETTINGS_FILE = "receiver-settings.json"
 
     def __init__(self, app):
         super().__init__(app.body, fg_color="transparent")
@@ -91,6 +92,9 @@ class ReceiverPage(ctk.CTkFrame):
         self._indexing = self._reindex = False
         self.last_sync = ""
         self.dest = os.path.join(os.path.expanduser("~"), "Downloads")
+        saved = load_json(self.SETTINGS_FILE, {})
+        if isinstance(saved, dict) and isinstance(saved.get("dest"), str) and saved["dest"].strip():
+            self.dest = os.path.normpath(saved["dest"])      # the folder picked last time
 
         ctk.CTkLabel(self, text="Receive", font=F(26, True)).pack(anchor="w")
         ctk.CTkLabel(self, text="Add one or more senders, pick what you need, and download. The list updates by itself.",
@@ -150,8 +154,17 @@ class ReceiverPage(ctk.CTkFrame):
         self.dl_all.pack(side="right", padx=(6, 0))
         self.dl_sel = button(bar, "⬇  Download selected", lambda: self.download(False), "primary", 180)
         self.dl_sel.pack(side="right")
-        self.q_clear = button(bar, "Clear queue", self.clear_queue, "flat", 90)
-        self.q_lbl = ctk.CTkLabel(bar, text="", text_color=WARN, font=F(12))
+        self.q_bar = bar
+        self.q_panel = ctk.CTkFrame(right, fg_color=CARD2, corner_radius=10)
+        qh = ctk.CTkFrame(self.q_panel, fg_color="transparent")
+        qh.pack(fill="x", padx=10, pady=(6, 0))
+        self.q_title = ctk.CTkLabel(qh, text="", font=F(13, True), anchor="w")
+        self.q_title.pack(side="left")
+        clear = button(qh, "Clear all", self.clear_queue, "flat", 70)
+        clear.configure(height=26)
+        clear.pack(side="right")
+        self.q_rows = ctk.CTkScrollableFrame(self.q_panel, fg_color="transparent", height=96)
+        self.q_rows.pack(fill="x", padx=4, pady=(0, 6))
         self._dest_label()
         self._queue_ui()
 
@@ -573,6 +586,10 @@ class ReceiverPage(ctk.CTkFrame):
         if d:
             self.dest = os.path.normpath(d)
             self._dest_label()
+            try:
+                save_json(self.SETTINGS_FILE, {"dest": self.dest})
+            except Exception:
+                pass
 
     def _dest_label(self):
         p = self.dest
@@ -603,12 +620,31 @@ class ReceiverPage(ctk.CTkFrame):
         busy = self.working or bool(self.paused)
         self.dl_sel.configure(text="＋  Queue selected" if busy else "⬇  Download selected")
         self.dl_all.configure(text="Queue all" if busy else "Download all")
-        self.q_lbl.pack_forget()
-        self.q_clear.pack_forget()
-        if n:
-            self.q_lbl.configure(text=f"{n} queued")
-            self.q_lbl.pack(side="left", padx=(12, 4))
-            self.q_clear.pack(side="left")
+        for w in self.q_rows.winfo_children():
+            w.destroy()
+        if not n:
+            self.q_panel.pack_forget()
+            return
+        self.q_title.configure(text=f"Queue  ·  {n} waiting")
+        for item in self.queue:
+            row = ctk.CTkFrame(self.q_rows, fg_color="transparent")
+            row.pack(fill="x")
+            x = button(row, "✕", lambda it=item: self.cancel_queued(it), "flat", 28)
+            x.configure(height=26)
+            x.pack(side="right")
+            names = [p[0].rsplit("/", 1)[-1] or "everything" for p in item["picks"]]
+            what = ", ".join(names[:2]) + (f" +{len(names) - 2} more" if len(names) > 2 else "")
+            d = item["dest"]
+            ctk.CTkLabel(row, text=f"{item['src'].get('name', '?')}  ·  {what}  →  {d if len(d) < 30 else '…' + d[-28:]}",
+                         anchor="w", font=F(12), text_color=TEXT).pack(side="left", fill="x", expand=True, padx=(6, 0))
+        if not self.q_panel.winfo_ismapped():
+            self.q_panel.pack(fill="x", padx=14, pady=(0, 10), after=self.q_bar)
+
+    def cancel_queued(self, item):
+        """Remove one waiting download from the queue (the running one is cancelled with Cancel)."""
+        if item in self.queue:
+            self.queue.remove(item)
+        self._queue_ui()
 
     def clear_queue(self):
         self.queue.clear()
