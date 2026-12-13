@@ -59,3 +59,5 @@ From Claude Sonnet 5.5/
 /build/
 /dist/
 /dist/PasSend-source.zip
+/zip-source.bat
+/zip_source.py
