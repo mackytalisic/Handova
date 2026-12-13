@@ -818,7 +818,8 @@ final class SendPage {
         for (ShareService.Listener x : l.listeners) if (!ShareService.LOOPBACK.equals(x.ip)) ips.add(x.ip);
         for (Net.Addr d : all) if (!ips.contains(d.ip)) ips.add(d.ip);
         final Tunnel tun = l.tunnel;
-        StringBuilder sg = new StringBuilder().append(System.identityHashCode(l)).append('#').append(l.port).append('#').append(l.pin).append('#');
+        StringBuilder sg = new StringBuilder().append(System.identityHashCode(l)).append('#').append(l.port).append('#').append(l.pin)
+                .append('#').append(l.e2e).append('#');
         for (String ip : ips) {
             ShareService.Listener x = null;
             for (ShareService.Listener o : l.listeners) if (o.ip.equals(ip)) x = o;
