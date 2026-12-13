@@ -6,7 +6,7 @@ from ..dialogs import AddSourceDialog, NearbyDialog
 from ..state import HIST
 from ..widgets import ProgressPanel
 from ...core.davclient import Cancel, Cancelled, DavClient, DavError, discard_partials
-from ...core.transfer import network_interfaces
+from ...core.transfer import network_interfaces, parse_sender_details
 
 # ---------------------------------------------------------------- receiver page
 def _sig(entries):
@@ -96,8 +96,8 @@ class ReceiverPage(ctk.CTkFrame):
         if isinstance(saved, dict) and isinstance(saved.get("dest"), str) and saved["dest"].strip():
             self.dest = os.path.normpath(saved["dest"])      # the folder picked last time
 
-        page_header(self, "Receive", "Add one or more senders, pick what you need, and download. "
-                    "The list updates by itself.")
+        page_header(self, "Receive", "1  Add a sender (type, scan, nearby, or paste its copied details)   ·   "
+                    "2  Pick files   ·   3  Download. The list updates by itself.")
         main = ctk.CTkFrame(self, fg_color="transparent")
         main.pack(fill="both", expand=True)
         main.columnconfigure(1, weight=1)
@@ -118,11 +118,16 @@ class ReceiverPage(ctk.CTkFrame):
         f.pack(fill="both", expand=True, padx=12)
         self._active_sel = None
         self.src.bind("<<TreeviewSelect>>", self.on_select)
+        self.src.bind("<Control-v>", lambda _e: self.paste_details() or "break")
+        self.src.bind("<Control-V>", lambda _e: self.paste_details() or "break")
         add = ctk.CTkFrame(left, fg_color="transparent")
         add.pack(fill="x", padx=12, pady=(10, 6))
-        button(add, "＋  Add sender", self.add_source, "primary", 150).pack(side="left", fill="x", expand=True)
-        button(add, "Scan QR", self.quick_scan, "ghost", 80).pack(side="left", padx=(6, 0))
-        row = ctk.CTkFrame(left, fg_color="transparent")
+        button(add, "＋  Add sender", self.add_source, "primary", 110).pack(side="left", fill="x", expand=True)
+        button(add, "📋 Paste", self.paste_details, "ghost", 70).pack(side="left", padx=(6, 0))
+        button(add, "Scan QR", self.quick_scan, "ghost", 76).pack(side="left", padx=(6, 0))
+        self.paste_note = ctk.CTkLabel(left, text="", anchor="w", justify="left", font=F(12), wraplength=268)
+        self._note_job = None
+        row = self._btn_row = ctk.CTkFrame(left, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=(0, 12))
         actions = (("Edit", self.edit_source, "ghost"), ("Nearby", self.nearby, "ghost"),
                    ("Refresh", self.connect, "ghost"), ("Remove", self.remove_source, "flat"))
@@ -149,15 +154,22 @@ class ReceiverPage(ctk.CTkFrame):
         self.tree.column("size", width=110, anchor="e", stretch=False)
         f.pack(fill="both", expand=True, padx=PAD)
         self.tree.bind("<<TreeviewOpen>>", self.on_open)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._sel_summary(), add="+")
         bar = ctk.CTkFrame(right, fg_color="transparent")
         bar.pack(fill="x", padx=PAD, pady=(8, 12))
         # destination on its own line, so the download buttons never get squeezed at the minimum window size
-        self.dest_btn = button(bar, "", self.pick_dest, "flat", anchor="w", height=CTL_H_SM)
-        self.dest_btn.pack(fill="x", pady=(0, 6))
+        dest_row = ctk.CTkFrame(bar, fg_color="transparent")
+        dest_row.pack(fill="x", pady=(0, 6))
+        self.dest_btn = button(dest_row, "", self.pick_dest, "flat", anchor="w", height=CTL_H_SM)
+        self.dest_btn.pack(side="left", fill="x", expand=True)
+        self.open_btn = button(dest_row, "Open folder", self.open_dest, "ghost", 100, height=CTL_H_SM, font=F(12))
+        self.open_btn.pack(side="right", padx=(8, 0))
         self.dl_sel = button(bar, "⬇  Download selected", lambda: self.download(False), "primary", 180)
         self.dl_sel.pack(side="right")
         self.dl_all = button(bar, "Download all", lambda: self.download(True), "ghost", 120)
         self.dl_all.pack(side="right", padx=(0, 8))
+        self.sel_info = ctk.CTkLabel(bar, text="", anchor="w", font=F(12), text_color=MUTED)
+        self.sel_info.pack(side="left", fill="x", expand=True)
         self.q_bar = bar
         self.q_panel = ctk.CTkFrame(right, fg_color=CARD2, corner_radius=R_BOX)
         qh = ctk.CTkFrame(self.q_panel, fg_color="transparent")
@@ -171,6 +183,7 @@ class ReceiverPage(ctk.CTkFrame):
         self.q_rows.pack(fill="x", padx=4, pady=(0, 6))
         self._dest_label()
         self._queue_ui()
+        self._sync_buttons()
 
         self.prog = ProgressPanel(self, "■  Cancel", self.cancel, self.toggle_pause)
         self.prog.pack(fill="x", pady=(12, 0))
@@ -202,6 +215,55 @@ class ReceiverPage(ctk.CTkFrame):
 
     def quick_scan(self):
         AddSourceDialog(self.app, self._added)
+
+    # ---- paste sender details copied from Handova (Send tab copy buttons, public link block, QR caption)
+    def _flash_note(self, text, color, ms=9000):
+        if self._note_job:
+            self.after_cancel(self._note_job)
+        self.paste_note.configure(text=text, text_color=color)
+        self.paste_note.pack(fill="x", padx=14, pady=(0, 8), before=self._btn_row)
+        self._note_job = self.after(ms, self._clear_note)
+
+    def _clear_note(self):
+        self._note_job = None
+        self.paste_note.pack_forget()
+
+    def paste_details(self):
+        try:
+            text = self.clipboard_get()
+        except Exception:                                   # empty clipboard, or an image / file instead of text
+            text = None
+        if text is None:
+            reason = "The clipboard has no text. Copy the sender's address and PIN from Handova first (or use Scan QR for an image)."
+            d = None
+        else:
+            d, reason = parse_sender_details(text)
+        if not d:
+            self._flash_note("✖  Nothing added: " + reason, BAD)
+            return show_error(self.app, reason, title="Can't use the pasted details", kind="warning",
+                              details="Handova reads text copied from its own Send tab, for example:\n"
+                                      "  192.168.1.20:8000 123456\n"
+                                      "  https://example.trycloudflare.com  +  PIN: 123456\n"
+                                      "  handova://192.168.1.20:8000?pin=123456")
+        for i, old in enumerate(self.sources):               # same sender already listed -> reuse it
+            if (old.get("host"), int(old.get("port", 0)), old.get("scheme") or "http") == \
+                    (d["host"], d["port"], d.get("scheme") or "http"):
+                if old.get("pin") != d["pin"]:
+                    if self.working:
+                        return show_error(self.app, "Finish or cancel the active download before changing a sender's PIN.",
+                                          kind="warning")
+                    old["pin"] = d["pin"]
+                    save_json("senders.json", self.sources)
+                    self._flash_note(f"✔  Updated the PIN for {old.get('name', d['host'])}", OK)
+                    self._active_sel = None                  # let the re-select below reconnect with the new PIN
+                else:
+                    self._flash_note(f"✔  {old.get('name', d['host'])} is already in your list", OK)
+                self._refresh_sources()
+                self.src.selection_set(str(i))
+                self.on_select()
+                return
+        self._added(d)
+        self._flash_note(f"✔  Added {d['name']} ({source_addr(d)}). Connecting…", OK)
 
     def _scanned(self, text):
         d = parse_payload(text)
@@ -241,6 +303,7 @@ class ReceiverPage(ctk.CTkFrame):
             self._watch_gen += 1
             self.cur = self.env = None
             self._clear_tree()
+            self._sync_buttons()
             self.conn.configure(text="Connecting with updated sender details…", text_color=MUTED)
             self.connect()
 
@@ -253,6 +316,7 @@ class ReceiverPage(ctk.CTkFrame):
             save_json("senders.json", self.sources)
             self.cur = self.env = self._active_sel = None
             self._clear_tree()
+            self._sync_buttons()
             self.conn.configure(text="Select a sender to connect", text_color=MUTED)
             self.route_info.configure(text="")
             self._refresh_sources()
@@ -334,6 +398,7 @@ class ReceiverPage(ctk.CTkFrame):
         s = self.sources[idx]
         item_count = len(entries)
         self.conn.configure(text=f"✔  Connected to {s['name']}  ·  {ms} ms  ·  {item_count} item(s)", text_color=OK)
+        self._sync_buttons()
         threading.Thread(target=self._route_worker, args=(idx, route_gen, s["host"], s["port"]),
                          daemon=True).start()
         self._show_root()
@@ -515,6 +580,8 @@ class ReceiverPage(ctk.CTkFrame):
         self.nodes.clear()
         self.sigs.clear()
         set_empty(self.ph, True)
+        if hasattr(self, "sel_info"):
+            self._sel_summary()
 
     def _show_root(self):
         self._clear_tree()
@@ -585,6 +652,27 @@ class ReceiverPage(ctk.CTkFrame):
         self.conn.configure(text=f"{len(hits)}{'+' if len(hits) > 500 else ''} match(es) for “{q}”", text_color=TEXT)
 
     # ---- download
+    def _sync_buttons(self):
+        state = "normal" if (self.cur is not None and self.env is not None) else "disabled"
+        for b in (self.dl_sel, self.dl_all):
+            b.configure(state=state)
+        self._sel_summary()
+
+    def _sel_summary(self):
+        if self.cur is None or self.env is None:
+            return self.sel_info.configure(text="Connect to a sender to download")
+        picks = [self.nodes[i] for i in self.tree.selection() if i in self.nodes]
+        if not picks:
+            return self.sel_info.configure(text="Select files or folders, or use Download all")
+        folders = sum(1 for p in picks if p[1])
+        size = sum(p[2] for p in picks if not p[1])
+        text = f"{len(picks)} selected"
+        if size:
+            text += f"  ·  {human(size)}"
+        if folders:
+            text += "  +  folder contents" if size else f"  ·  {folders} folder(s), size known on download"
+        self.sel_info.configure(text=text)
+
     def pick_dest(self):
         d = filedialog.askdirectory(initialdir=self.dest, title="Download to")
         if d:
@@ -594,6 +682,12 @@ class ReceiverPage(ctk.CTkFrame):
                 save_json(self.SETTINGS_FILE, {"dest": self.dest})
             except Exception:
                 pass
+
+    def open_dest(self):
+        """Open the download folder in Explorer; create it first if nothing has been saved there yet."""
+        ok, why = open_folder(self.dest, create=True)
+        if not ok:
+            show_error(self.app, why, title="Can't open the folder", kind="warning")
 
     def _dest_label(self):
         p = self.dest
@@ -831,9 +925,9 @@ class ReceiverPage(ctk.CTkFrame):
         self.working = False
         self.job = None
         self._clear_paused()
-        self.prog.idle(msg)
+        self.prog.idle(msg, "done" if ok else "cancelled" if msg == "Cancelled"
+                       else "failed" if msg.startswith("Failed") else "warn")
         if ok:
-            self.prog.bar.set(1)
             self.app.notify("Download complete")
         self._queue_ui()
         self._start_next()

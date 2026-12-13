@@ -56,6 +56,7 @@ public class ShareService extends Service {
     static final String ACTION_START = "com.handova.android.START";
     static final String ACTION_STOP = "com.handova.android.STOP";
     static final String ACTION_STOP_ALL = "com.handova.android.STOP_ALL";
+    static final String ACTION_UPDATE = "com.handova.android.UPDATE";
     static final int NOTE = 412;
     static final String CHANNEL = "handova";
 
@@ -108,6 +109,7 @@ public class ShareService extends Service {
         ServerSocket server;
         volatile Index index = new Index();
         final Object lock = new Object();
+        final Object itemUpdateLock = new Object();
         int version = 1;
         final String epoch = Long.toHexString(System.nanoTime());
         final ConcurrentHashMap<String, Client> clients = new ConcurrentHashMap<>();
@@ -198,6 +200,19 @@ public class ShareService extends Service {
         c.startService(new Intent(c, ShareService.class).setAction(ACTION_STOP).putExtra("id", id));
     }
 
+    static void update(Context c, Store.Share s) {
+        Intent i = new Intent(c, ShareService.class).setAction(ACTION_UPDATE);
+        ArrayList<String> uris = new ArrayList<>(), names = new ArrayList<>();
+        boolean[] dirs = new boolean[s.items.size()];
+        for (int k = 0; k < s.items.size(); k++) {
+            Store.Item it = s.items.get(k);
+            uris.add(it.uri.toString()); names.add(it.name); dirs[k] = it.dir;
+        }
+        i.putExtra("id", s.id).putStringArrayListExtra("uris", uris).putStringArrayListExtra("names", names)
+                .putExtra("dirs", dirs);
+        c.startService(i);
+    }
+
     static void stopAll(Context c) {
         c.startService(new Intent(c, ShareService.class).setAction(ACTION_STOP_ALL));
     }
@@ -217,9 +232,31 @@ public class ShareService extends Service {
             stopShare(i.getStringExtra("id"));
         } else if (ACTION_START.equals(action)) {
             startShare(i);
+        } else if (ACTION_UPDATE.equals(action)) {
+            updateShare(i);
         }
         if (LIVE.isEmpty()) shutdown();
         return START_NOT_STICKY;
+    }
+
+    private void updateShare(Intent i) {
+        Live l = LIVE.get(i.getStringExtra("id"));
+        if (l == null || l.stop) return;
+        ArrayList<String> uris = i.getStringArrayListExtra("uris"), names = i.getStringArrayListExtra("names");
+        boolean[] dirs = i.getBooleanArrayExtra("dirs");
+        ArrayList<Store.Item> fresh = new ArrayList<>();
+        if (uris != null && names != null && dirs != null) {
+            for (int k = 0; k < uris.size() && k < names.size() && k < dirs.length; k++)
+                fresh.add(new Store.Item(Uri.parse(uris.get(k)), names.get(k), dirs[k]));
+        }
+        synchronized (l.items) { l.items.clear(); l.items.addAll(fresh); }
+        pool.execute(() -> {
+            synchronized (l.itemUpdateLock) {
+                if (l.stop) return;
+                l.index = buildIndex(l);
+                synchronized (l.lock) { l.version++; l.lock.notifyAll(); }
+            }
+        });
     }
 
     private void foreground(String text) {
@@ -462,7 +499,9 @@ public class ShareService extends Service {
         root.dir = true;
         idx.nodes.put("", root);
         HashSet<String> used = new HashSet<>();
-        for (Store.Item it : l.items) {
+        ArrayList<Store.Item> selected;
+        synchronized (l.items) { selected = new ArrayList<>(l.items); }
+        for (Store.Item it : selected) {
             if (l.stop) break;
             try {
                 if (it.dir) {
@@ -842,6 +881,15 @@ public class ShareService extends Service {
 
     private void download(Live l, Client c, Socket s, OutputStream out, String method, Node n, String range, String ip) throws Exception {
         long size = sizeOf(n);
+        try (AssetFileDescriptor probe = n.uri == null ? null : getContentResolver().openAssetFileDescriptor(n.uri, "r")) {
+            if (probe == null) {
+                reply(out, 404, "This item is no longer available on the sender.", "");
+                return;
+            }
+        } catch (Exception e) {
+            reply(out, 404, "This item is no longer available on the sender.", "");
+            return;
+        }
         long start = 0, end = size - 1;
         boolean partial = false;
         if (range != null && range.startsWith("bytes=") && size > 0) {
@@ -903,6 +951,7 @@ public class ShareService extends Service {
                 l.totalBytes += r;
             }
             ok = left <= 0 || length < 0;
+            if (!ok) throw new IOException("The source item disappeared or changed during transfer");
             out.flush();
         } finally {
             c.active.remove(rid);

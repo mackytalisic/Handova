@@ -6,6 +6,7 @@ dufs prompt, and the connection how-to guide.
 """
 from . import state
 from .common import *
+from ..core.transfer import parse_sender_details
 from .widgets import KIND_COLOR, KIND_ICON, KIND_NOTE, Badge
 from ..utils.diagnostics import log_diagnostic, recent_diagnostics
 
@@ -593,9 +594,22 @@ class AddSourceDialog(Dialog):
         except Exception as e:
             return show_error(self.app, "Could not read a QR code from the clipboard.", details=str(e), owner=self)
         if text:
-            self.fill(text)
-        else:
-            messagebox.showwarning(APP_NAME, "Copy a QR image or Handova address first, then click Paste.", parent=self)
+            return self.fill(text)
+        try:                                               # no QR image: try sender details copied as text
+            clip = self.clipboard_get()
+        except Exception:
+            clip = None
+        if clip is None:
+            return messagebox.showwarning(APP_NAME, "Copy a QR image or Handova address first, then click Paste.", parent=self)
+        d, why = parse_sender_details(clip)
+        if not d:
+            return show_error(self.app, why, title="Can't use the pasted details", kind="warning", owner=self)
+        self.addr.delete(0, "end")
+        self.addr.insert(0, source_addr(d))
+        self.pin.delete(0, "end")
+        self.pin.insert(0, d["pin"])
+        if d.get("name") and d["name"] != d["host"] and not self.name.get().strip():
+            self.name.insert(0, d["name"])
 
     def import_img(self):
         p = filedialog.askopenfilename(parent=self, filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.webp")])

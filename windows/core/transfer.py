@@ -703,6 +703,82 @@ def parse_payload(text):
     return None
 
 
+_PASTE_PIN_RE = re.compile(r"(?:password\s*\(pin\)|\bpin)\s*[:=]?\s*([^\s,;]+)", re.I)
+_PASTE_URL_RE = re.compile(r"(?:https?|handova)://[^\s<>\"']+", re.I)
+_PASTE_HOSTPORT_RE = re.compile(r"(?<![\w.@/-])((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9-]+|localhost)"
+                                r"(?::(\d{1,5}))?(?![\w.-])")
+_PASTE_MAX = 2000
+
+
+def parse_sender_details(text):
+    """Read sender details pasted from Handova's own copied output.
+
+    Returns (source_dict, "") on success or (None, reason) with a short, user-readable reason.
+    Understands the copied LAN line ("192.168.1.20:8000 123456"), the public-link block
+    ("https://x.trycloudflare.com / User: fb / PIN: 123456"), handova:// links, and the QR caption
+    ("192.168.1.20:8000  •  PIN 123456"). Reuses parse_payload so the accepted formats stay in sync."""
+    t = (text or "").strip()
+    if not t:
+        return None, "The clipboard is empty."
+    if len(t) > _PASTE_MAX:
+        return None, "The clipboard text is too long to be sender details."
+
+    def checked(d, why_no_pin="Found the address but no PIN."):
+        if not d or not d.get("host"):
+            return None
+        host = str(d["host"])
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if not (host.lower() == "localhost" or re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host)) or \
+                    re.fullmatch(r"[\d.]+", host):
+                return None, f"“{host}” does not look like a valid address."
+        try:
+            port = int(d.get("port"))
+        except (TypeError, ValueError):
+            return None, "The port number is not valid."
+        if not 1 <= port <= 65535:
+            return None, f"Port {port} is not valid (use 1-65535)."
+        if not str(d.get("pin") or "").strip():
+            return None, why_no_pin
+        d["port"] = port
+        return d, ""
+
+    # 1) the formats the app already parses (QR text, "host:port pin", link + PIN label)
+    r = checked(parse_payload(t))
+    if r and r[0]:
+        return r
+    if r and "valid" not in r[1]:
+        return None, r[1]
+
+    # 2) looser reading: pull the PIN label out first, then find the address in what is left
+    pin_m = _PASTE_PIN_RE.search(t)
+    pin = pin_m.group(1) if pin_m else ""
+    rest = (t[:pin_m.start()] + " " + t[pin_m.end():]) if pin_m else t
+    rest = re.sub(r"(?im)^\s*user\s*[:=]\s*\S+", " ", rest)
+    rest = re.sub(r"[\u2022\u00b7|]", " ", rest)
+    url = _PASTE_URL_RE.search(rest)
+    if url:
+        addr = url.group(0).rstrip(".,;)")
+        if addr.lower().startswith("handova://") and "pin=" not in addr.lower() and pin:
+            addr += ("&" if "?" in addr else "?") + "pin=" + quote(pin)
+        r = checked(parse_payload(addr if "pin=" in addr.lower() or not pin else f"{addr} {pin}"))
+    else:
+        hp = _PASTE_HOSTPORT_RE.search(rest)
+        if not hp:
+            return None, ("No sender address found. Copy a sender's address from Handova's Send tab "
+                          "(for example 192.168.1.20:8000 and its PIN).")
+        host, port = hp.group(1), hp.group(2)
+        if not pin:                                       # "192.168.1.20:8000 123456" with no label
+            left = (rest[:hp.start()] + " " + rest[hp.end():]).split()
+            pin = left[0] if len(left) == 1 else ""
+        r = checked(parse_payload(f"{host}{':' + port if port else ''} {pin}") if pin else
+                    {"host": host, "port": int(port) if port else DEFAULT_PORT, "pin": ""})
+    if r is None:
+        return None, "That text is not in a format Handova can read as sender details."
+    return r if r[0] else (None, r[1])
+
+
 # ------------------------------------------------------------------ proxy
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade"}
@@ -747,6 +823,7 @@ class ShareProxy:
         # tree/backends: Share mode (virtual folders, one dufs per real folder). Otherwise forward to `inner`.
         self.port, self.inner = port, inner
         self.tree, self.backends, self.inner_auth = tree, backends or {}, inner_auth
+        self.share_state = (self.tree, self.backends)
         self.watcher, self.label = watcher, label
         self.expected = "Basic " + base64.b64encode(f"{user}:{pin}".encode()).decode()
         self.on_event = on_event
@@ -943,6 +1020,7 @@ class ShareProxy:
 
             def virtual(self, ip):
                 """Share mode: list folders here, let dufs send the bytes of an allowed file."""
+                tree, backends = proxy.share_state
                 path = self.path.split("?")[0]            # drop queries: dufs ?zip / ?q must stay unreachable
                 if self.command == "OPTIONS":
                     return self._send(200, "text/plain", b"", (("DAV", "1"), ("Allow", "GET, HEAD, OPTIONS, PROPFIND")))
@@ -950,21 +1028,21 @@ class ShareProxy:
                     n = int(self.headers.get("Content-Length") or 0)
                     if n:
                         self.rfile.read(min(n, 65536))
-                    body = proxy.tree.propfind(path, self.headers.get("Depth", "1"))
+                    body = tree.propfind(path, self.headers.get("Depth", "1"))
                     if body is None:
                         return self._deny(404)
                     return self._send(207, "application/xml; charset=utf-8", body)
-                node = proxy.tree.resolve(path)
+                node = tree.resolve(path)
                 if not node:
                     return self._deny(404)
                 if node["dir"]:
-                    kids = proxy.tree.children(path)
+                    kids = tree.children(path)
                     if kids is None:
                         return self._deny(404)
                     base = unquote(path).rstrip("/") + "/"
                     page = render_listing(path, [(base + n, d, s) for n, d, s, _ in kids])
                     return self._send(200, "text/html; charset=utf-8", page)
-                inner = proxy.backends.get(node["root"])
+                inner = backends.get(node["root"])
                 if not inner:
                     return self._deny(502)
                 self.forward(ip, inner, "/" + quote("/".join(node["rel"]), safe="/"))
@@ -1132,6 +1210,14 @@ class ShareWatcher:
         self.cond = threading.Condition()
         self._stop = threading.Event()
         self._sig = None
+        self._items_lock = threading.RLock()
+
+    def update_items(self, items):
+        with self._items_lock:
+            self.items = list(items)
+        with self.cond:
+            self.version += 1
+            self.cond.notify_all()
 
     @classmethod
     def signature(cls, items):
@@ -1180,7 +1266,8 @@ class ShareWatcher:
         while not self._stop.wait(delay):
             t0 = time.time()
             try:
-                sig, missing = self.signature(self.items)
+                with self._items_lock:
+                    sig, missing = self.signature(self.items)
             except Exception:
                 continue
             delay = max(self.interval, (time.time() - t0) * 4)      # big trees are scanned less often
@@ -1229,6 +1316,7 @@ class Share:
         self.tmp = None
         self._stopped = False                             # set by stop(): a start still in flight must give up
         self.log = deque(maxlen=30)
+        self._items_lock = threading.RLock()
 
     def start(self, binds=None):
         """binds: the local addresses to share on (None = all). See ShareProxy.start."""
@@ -1298,18 +1386,57 @@ class Share:
     def alive(self):
         return bool(self.procs and all(p.poll() is None for p in self.procs) and self.proxy and self.proxy.httpd)
 
+    def update_items(self, items):
+        """Replace a live share's selected items without closing its public listener."""
+        items = list(dict.fromkeys(items))
+        tree = ShareTree(items)
+        with self._items_lock:
+            if self._stopped or not self.proxy:
+                raise RuntimeError("This share is no longer running.")
+            if not tree.mounts:
+                self.proxy.tree = tree
+                self.proxy.share_state = (tree, self.proxy.backends)
+                self.items = items
+                self.watcher.update_items(items)
+                return
+            backends = dict(self.proxy.backends)
+            for root in tree.roots():
+                if root in backends:
+                    continue
+                inner = free_port()
+                proc = subprocess.Popen([self.dufs, root, "--bind", "127.0.0.1", "--port", str(inner)],
+                                        cwd=self.tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                        creationflags=NOWIN)
+                self.procs.append(proc)
+                _track_child(proc)
+                threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+                for _ in range(60):
+                    if proc.poll() is not None or port_open("127.0.0.1", inner, 0.2):
+                        break
+                    time.sleep(0.1)
+                if proc.poll() is not None or not port_open("127.0.0.1", inner, 0.5):
+                    raise RuntimeError("Could not add the selected item to the active share.")
+                backends[root] = inner
+            self.proxy.tree = tree
+            self.proxy.backends = backends
+            self.proxy.share_state = (tree, backends)
+            self.items = items
+            self.watcher.update_items(items)
+
     def stop(self):
-        self._stopped = True
-        try:
-            if self.watcher:
-                self.watcher.stop()
-            if self.proxy:
-                self.proxy.stop()
-        finally:                                          # the dufs processes must end even if the above raised
-            stop_processes(self.procs)                    # terminate, wait, then kill any that ignore it
-            if self.tmp:
-                shutil.rmtree(self.tmp, ignore_errors=True)   # dufs ran in here, so remove it only after it exited
-                self.tmp = None
+        with self._items_lock:
+            self._stopped = True
+            try:
+                if self.watcher:
+                    self.watcher.stop()
+                if self.proxy:
+                    self.proxy.stop()
+            finally:                                      # the dufs processes must end even if the above raised
+                stop_processes(self.procs)                # terminate, wait, then kill any that ignore it
+                if self.tmp:
+                    shutil.rmtree(self.tmp, ignore_errors=True)   # remove only after its dufs children exit
+                    self.tmp = None
 
 
 # ------------------------------------------------------------------ history

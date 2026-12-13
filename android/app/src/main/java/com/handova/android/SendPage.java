@@ -282,6 +282,10 @@ final class SendPage {
         Store.saveShares(a, shares);
     }
 
+    private void syncLiveItems(Store.Share s) {
+        if (ShareService.isRunning(s.id)) ShareService.update(a, s);
+    }
+
     private String[] addr() {
         Store.Share s = share();
         String[] c = addrChoice.get(s.id);
@@ -421,6 +425,7 @@ final class SendPage {
             added++;
         }
         save();
+        syncLiveItems(s);
         refreshAll();
         if (added < uris.size()) Ui.toast(a, "Some files were already in this share");
     }
@@ -447,6 +452,7 @@ final class SendPage {
         }
         s.items.add(new Store.Item(tree, name, true));
         save();
+        syncLiveItems(s);
         refreshAll();
     }
 
@@ -465,6 +471,7 @@ final class SendPage {
         for (Store.Item i : gone) infos.remove(i.uri.toString());
         selected.clear();
         save();
+        syncLiveItems(s);
         refreshAll();
     }
 
@@ -476,6 +483,7 @@ final class SendPage {
                     s.items.clear();
                     selected.clear();
                     save();
+                    syncLiveItems(s);
                     refreshAll();
                 });
     }

@@ -34,6 +34,7 @@ from ..core.transfer import (APP_NAME, AUTH_USER, DEFAULT_PORT, NOWIN, PORT_SPAN
 
 
 def open_path(p):
+    """Open a file or folder in the system file manager. True if the request was handed over."""
     try:
         if os.name == "nt":
             os.startfile(p)
@@ -41,8 +42,28 @@ def open_path(p):
             subprocess.Popen(["open", p])
         else:
             subprocess.Popen(["xdg-open", p])
+        return True
     except Exception:
-        pass
+        return False
+
+
+def open_folder(path, create=False):
+    """Open a folder in Explorer. -> (ok, message). `create` makes a missing folder first (a download folder
+    that was never written to yet); otherwise a missing or unreadable folder gives a readable reason."""
+    path = os.path.normpath(os.path.expanduser(path or ""))
+    if not path or path == ".":
+        return False, "There is no folder to open."
+    if not os.path.isdir(path):
+        if not create:
+            return False, f"This folder no longer exists:\n{path}"
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError as e:
+            return False, f"Could not create the folder:\n{path}\n\n{e.strerror or e}"
+    if not open_path(path):
+        return False, f"Windows could not open the folder:\n{path}"
+    return True, ""
+
 
 def copy_text(widget, text):
     """Put text on the clipboard (stays after the window that copied it closes)."""

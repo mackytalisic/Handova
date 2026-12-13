@@ -613,15 +613,23 @@ def verify_url(url, tries=8, wait=2.5, timeout=8):
     -> (True|False, detail)"""
     last = ""
     for i in range(tries):
-        try:
-            _http(url, headers={"User-Agent": "Handova"}, timeout=timeout)
-            return True, "The link answered."
-        except urllib.error.HTTPError as e:
-            if e.code < 500:                                # 401 = our PIN prompt = the tunnel works
-                return True, f"The link answered (HTTP {e.code})."
-            last = f"HTTP {e.code}"
-        except Exception as e:
-            last = f"{type(e).__name__}: {e}"
+        # Direct first; then through the system proxy / VPN settings, because a PC that only reaches the web
+        # through a proxy can never confirm the link with a proxy-less request (the link itself may be fine).
+        for via_proxy in (False, True):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Handova"})
+                opener = urllib.request.build_opener() if via_proxy else _NO_PROXY
+                with opener.open(req, timeout=timeout) as r:
+                    r.read(1)
+                return True, "The link answered."
+            except urllib.error.HTTPError as e:
+                if e.code < 500:                            # 401 = our PIN prompt = the tunnel works
+                    return True, f"The link answered (HTTP {e.code})."
+                last = f"HTTP {e.code}"
+            except Exception as e:
+                last = f"{type(e).__name__}: {e}"
+                if not via_proxy and not urllib.request.getproxies():
+                    break                                   # no proxy configured: a second try would be identical
         time.sleep(wait)
     return False, last
 
@@ -674,6 +682,7 @@ class _ProcessTunnel:
     def __init__(self, port):
         self.port, self.url, self.proc = int(port), None, None
         self.tail = []
+        self.registered = False                         # the helper reported an established connection to its service
         self._stopped = False                           # set by stop(): a start still in flight must not leave a process
         self._plock = threading.Lock()
 
@@ -692,7 +701,7 @@ class _ProcessTunnel:
         return True
 
     def start(self, progress=None, status=None, timeout=60):
-        self.url, self.tail = None, []
+        self.url, self.tail, self.registered = None, [], False
         exe = self.ensure_binary(progress)
         if self._stopped:
             raise TunnelError("Stopped.")
@@ -717,6 +726,8 @@ class _ProcessTunnel:
         def reader():
             for line in proc.stdout:
                 self.tail = (self.tail + [line.rstrip()])[-12:]
+                if "registered tunnel connection" in line.lower():
+                    self.registered = True
                 if self.url:
                     continue
                 for m in self.URL_RE.finditer(line):
@@ -1010,6 +1021,7 @@ class AutoSetup:
         self._tunnel_lock = threading.Lock()
         self._tunnel_gen = 0
         self._closed = threading.Event()                  # set by stop(): the share is tearing down for good
+        self._verifying, self._verify_n, self._next_verify = False, 0, 0.0   # background "did it answer yet?" loop
 
     def _live(self):
         if self._closed.is_set():
@@ -1109,7 +1121,39 @@ class AutoSetup:
             self._step("tunnel", FAIL, "The public link stopped.", "\n".join(t.tail[-6:]),
                        "Click “Create public link” to get a new one (the address changes each time).")
             return True
+        self._maybe_reverify(t)
         return False
+
+    REVERIFY_WAIT = (4, 8, 15, 30)                          # seconds between background re-checks, then every 30
+
+    def _maybe_reverify(self, t):
+        """A link that was created but did not answer yet is checked again by itself (Cloudflare can need a
+        minute, and DNS caches may lag), instead of staying on "waiting" until the person clicks Re-check."""
+        r = self.r
+        if not (t and t is self.tunnel and t.alive() and t.url and r.tunnel_url == t.url):
+            return
+        if r.running or r.steps["tunnel"].state != WARN or self._verifying or time.time() < self._next_verify:
+            return
+        self._verifying = True
+        gen, url = self._tunnel_gen, t.url
+
+        def work():
+            try:
+                ok, d = verify_url(url, tries=2, wait=2, timeout=8)
+                if gen != self._tunnel_gen or t is not self.tunnel or self._closed.is_set():
+                    return
+                if ok:
+                    self._tunnel_result(url, True, d)
+                else:
+                    self._verify_n += 1
+                    self._tunnel_result(url, False, d)
+            except Exception:
+                pass
+            finally:
+                wait = self.REVERIFY_WAIT[min(self._verify_n, len(self.REVERIFY_WAIT) - 1)]
+                self._next_verify = time.time() + wait
+                self._verifying = False
+        threading.Thread(target=work, daemon=True).start()
 
     def stop(self):
         """Tear everything down. True when the router confirmed the port forward is gone."""
@@ -1369,6 +1413,7 @@ class AutoSetup:
             t.stop()
             return self._step("tunnel", SKIP, "Stopped.")
         r.tunnel_url = t.url
+        self._verify_n, self._next_verify = 0, time.time() + 3
         self._step("tunnel", RUN, "Link created. Checking that it answers…")
         ok, d = verify_url(t.url)
         if gen != self._tunnel_gen:
@@ -1388,9 +1433,16 @@ class AutoSetup:
                 r.demote("nat", INFO, n.detail, "Not a problem now: the public link works around it.")
             self._chg()
         else:
-            self._step("tunnel", WARN, "The link was created but did not answer yet.", detail,
-                       "It sometimes needs another minute. Click Re-check; if it never answers, "
-                       "your network may block the link service.")
+            t = self.tunnel
+            seen = bool(t and getattr(t, "registered", False))
+            msg = ("Link created and connected to the service, but this PC could not reach it yet."
+                   if seen else "The link was created but did not answer yet.")
+            n = self._verify_n
+            self._step("tunnel", WARN, msg + (f" Checking again automatically (attempt {n + 1})…" if n else ""),
+                       detail,
+                       "Handova keeps checking by itself. You can already copy the link and try it from another "
+                       "network (for example mobile data). If it never answers, a proxy, VPN or DNS filter on this PC "
+                       "may block the link service; Re-check or switch the method in Settings.")
 
     def _tailscale(self):
         try:

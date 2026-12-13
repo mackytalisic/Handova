@@ -376,12 +376,24 @@ class SenderPage(ctk.CTkFrame):
 
     def _add(self, paths):
         c = self.cfg
+        before = list(c.items)
         for p in paths:
             p = os.path.normpath(p)
             if p not in c.items:
                 c.items.append(p)
+        if c.live:
+            self._update_live_items(c, before)
         self._save()
         self._refresh_list()
+
+    def _update_live_items(self, cfg, before):
+        try:
+            cfg.live.update_items(cfg.items)
+        except Exception as e:
+            cfg.items = before
+            messagebox.showerror(APP_NAME, f"Could not update the active share. {e}")
+            return False
+        return True
 
     def add_files(self):
         self._add(filedialog.askopenfilenames(title="Select files to send"))
@@ -392,20 +404,26 @@ class SenderPage(ctk.CTkFrame):
             self._add([p])
 
     def remove_sel(self):
+        before = list(self.cfg.items)
         for i in self.tree.selection():
             if i in self.cfg.items:
                 self.cfg.items.remove(i)
+        if self.cfg.live:
+            self._update_live_items(self.cfg, before)
         self._save()
         self._refresh_list()
 
     def clear(self):
+        before = list(self.cfg.items)
         self.cfg.items.clear()
+        if self.cfg.live:
+            self._update_live_items(self.cfg, before)
         self._save()
         self._refresh_list()
 
     def _lock(self, running):
         for b in self.btns:
-            b.configure(state="disabled" if running else "normal")
+            b.configure(state="normal")
         self.del_btn.configure(state="normal")
 
     # ---- network fields
@@ -624,13 +642,13 @@ class SenderPage(ctk.CTkFrame):
             elif url and tun.state == "ok":
                 note = "Live · encrypted https link, works from any network"
             elif url:
-                note = "Created, waiting for it to answer…"
+                note = "Created · not confirmed from this PC yet, checking again automatically. You can copy it now."
             elif tun.state == "fail":
                 note = tun.detail
             else:
                 note = "Stopped · switch on to create a free https link"
             out.append(dict(key="link", kind="link", label="Public link", value=url or "No link yet", host="",
-                            on=bool(url) or working, busy=working, err="", ready=tun.state == "ok",
+                            on=bool(url) or working, busy=working, err="", ready=bool(url) and tun.state in ("ok", "warn"),
                             good=bool(url) and tun.state == "ok", note=note))
         return out
 
