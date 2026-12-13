@@ -29,7 +29,6 @@ ROOT_FILES = (
 )
 
 RECURSIVE_ROOTS = (
-    ".claude",
     "android",
     "assets",
     "installer",
@@ -62,6 +61,7 @@ RECURSIVE_CONTEXT_ROOTS = (
 EXCLUDED_DIRS = {
     ".agents",
     ".aws",
+    ".claude",
     ".codex",
     ".git",
     ".gradle",

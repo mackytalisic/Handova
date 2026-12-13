@@ -67,8 +67,6 @@ class HistoryPage(ctk.CTkFrame):
         if kind == "received":
             open_btn = button(top, "Open folder", lambda: self.open_folder(), "ghost", 110, state="disabled")
             open_btn.pack(side="right", padx=8)
-            # Store the button reference in the panel so _selected can access it
-            p["open"] = open_btn
         else:
             open_btn = None
         search = entry(top, width=210, placeholder_text="🔍  Search…")

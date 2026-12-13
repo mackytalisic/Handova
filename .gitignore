@@ -38,6 +38,7 @@ dist*/
 *.zip
 
 # Local-only agent architecture, memory, and build configuration
+/.claude/
 /01_planning/
 /02_implementation/
 /03_review/
