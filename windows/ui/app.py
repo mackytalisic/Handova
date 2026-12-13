@@ -376,9 +376,10 @@ class App(ctk.CTk):
         # Last-resort safety net: sender.shutdown() already asked every running share's public link to
         # stop, but if one was still mid-start (downloading cloudflared, waiting for its URL...) when the
         # window closed, reap it here too instead of leaving cloudflared.exe / the ssh tunnel running
-        # after Handova itself has exited.
+        # after Handova itself has exited. The same goes for any dufs a share did not get to stop.
         try:
-            from ..core import netsetup
+            from ..core import netsetup, transfer
+            transfer.stop_child_processes()
             netsetup.QuickTunnel.reap_orphans()
             netsetup.SshTunnel.reap_orphans()
         except Exception:

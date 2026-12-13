@@ -95,6 +95,34 @@ def button(master, text, cmd, kind="primary", width=None, **kw):
                          text_color=colors[2], corner_radius=8, height=34, font=F(13), **kw)
 
 
+# ---------------------------------------------------------------- file-type icons
+_ICON_EXT = {
+    "🖼": "jpg jpeg png gif bmp webp heic heif tif tiff svg ico raw dng",
+    "🎞": "mp4 mkv mov avi wmv webm flv m4v 3gp mpg mpeg ts",
+    "🎵": "mp3 wav flac aac m4a ogg opus wma amr mid midi",
+    "📕": "pdf",
+    "📝": "doc docx odt rtf pages",
+    "📊": "xls xlsx xlsm ods csv tsv numbers",
+    "📽": "ppt pptx odp key",
+    "📃": "txt md log ini cfg json xml yaml yml",
+    "📦": "zip rar 7z tar gz bz2 xz tgz iso",
+    "💻": "py js ts java kt c cpp h cs go rs php rb sh bat ps1 html css sql",
+    "🤖": "apk aab xapk",
+    "⚙": "exe msi dll sys",
+    "📖": "epub mobi azw3 djvu",
+    "🔤": "ttf otf woff woff2",
+}
+_ICON_BY_EXT = {e: icon for icon, exts in _ICON_EXT.items() for e in exts.split()}
+
+
+def file_icon(name, isdir=False):
+    """Emoji shown before a file or folder name in the file trees (generic page for unknown types)."""
+    if isdir:
+        return "📁"
+    ext = os.path.splitext(str(name).rstrip("/"))[1].lstrip(".").lower()
+    return _ICON_BY_EXT.get(ext, "📄")
+
+
 def card(master, **kw):
     return ctk.CTkFrame(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=LINE, **kw)
 

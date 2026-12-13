@@ -651,11 +651,16 @@ def nat_summary(wan, public):
 
 # ---------------------------------------------------------------- Cloudflare quick tunnel (public link)
 class TunnelError(Exception):
-    pass
+    retryable = True                                    # False: trying again cannot help (nothing to run it with)
 
 
 class HelperUnavailable(TunnelError):
     """The tunnel program is missing and could not be downloaded (or is not offered for this system)."""
+
+
+class UnsupportedHelper(HelperUnavailable):
+    """No tunnel program exists for this system, so retrying is pointless."""
+    retryable = False
 
 
 class _ProcessTunnel:
@@ -669,9 +674,16 @@ class _ProcessTunnel:
     def __init__(self, port):
         self.port, self.url, self.proc = int(port), None, None
         self.tail = []
+        self._stopped = False                           # set by stop(): a start still in flight must not leave a process
+        self._plock = threading.Lock()
 
     def ensure_binary(self, progress=None):
         raise NotImplementedError
+
+    def discard_binary(self, exe):
+        """The program could not be launched: drop our own copy so the next attempt gets a fresh one.
+        True when a damaged copy was removed (and a re-download can help)."""
+        return False
 
     def command(self, exe):
         raise NotImplementedError
@@ -680,19 +692,27 @@ class _ProcessTunnel:
         return True
 
     def start(self, progress=None, status=None, timeout=60):
+        self.url, self.tail = None, []
         exe = self.ensure_binary(progress)
+        if self._stopped:
+            raise TunnelError("Stopped.")
         if status:
             status("Starting the tunnel…")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            self.proc = subprocess.Popen(
-                self.command(exe), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, errors="replace", creationflags=flags)
+            with self._plock:                           # serialize launch with stop() so stop cannot race past Popen
+                if self._stopped:
+                    raise TunnelError("Stopped.")
+                proc = subprocess.Popen(
+                    self.command(exe), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, errors="replace", creationflags=flags)
+                self.proc = proc
         except OSError as e:
-            raise TunnelError(f"Could not start {self.NAME}: {e}\n"
+            err = TunnelError(f"Could not start {self.NAME}: {e}\n"
                               "Antivirus software sometimes blocks it. Allow it, then try again.")
+            err.bad_binary = self.discard_binary(exe)
+            raise err
         found = threading.Event()
-        proc = self.proc
 
         def reader():
             for line in proc.stdout:
@@ -718,7 +738,14 @@ class _ProcessTunnel:
         return bool(self.proc and self.proc.poll() is None)
 
     def stop(self):
-        p, self.proc, self.url = self.proc, None, None
+        with self._plock:
+            self._stopped = True
+            p, self.proc, self.url = self.proc, None, None
+        self._end(p)
+
+    @staticmethod
+    def _end(p):
+        """Terminate the process, wait for it, and kill it if it does not go."""
         if p and p.poll() is None:
             try:
                 p.terminate()
@@ -726,6 +753,7 @@ class _ProcessTunnel:
             except Exception:
                 try:
                     p.kill()
+                    p.wait(2)
                 except Exception:
                     pass
 
@@ -767,21 +795,44 @@ class QuickTunnel(_ProcessTunnel):
             return f"cloudflared-windows-{arch}.exe"      # Windows on ARM runs the amd64 build
         if sys.platform.startswith("linux") and arch:
             return f"cloudflared-linux-{arch}"
-        raise HelperUnavailable("Automatic public-link download isn't supported on this system. "
+        raise UnsupportedHelper("Automatic public-link download isn't supported on this system. "
                                 "Install cloudflared yourself and put it on PATH.")
+
+    @staticmethod
+    def _looks_valid(path):
+        try:
+            with open(path, "rb") as f:
+                magic = f.read(4)
+            if os.name != "nt" and magic.startswith(b"#!"):
+                return os.access(path, os.X_OK)       # also allow executable wrappers used on Unix-like systems
+            good = magic[:2] == b"MZ" if os.name == "nt" else magic == b"\x7fELF"
+            return good and os.path.getsize(path) >= 1_000_000
+        except OSError:
+            return False
+
+    @classmethod
+    def _is_ours(cls, path):
+        return os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(cls.exe_path()))
+
+    def discard_binary(self, exe):
+        cls = type(self)
+        if not cls._is_ours(exe):                       # a cloudflared the person installed themselves: leave it
+            return False
+        _silent_remove(exe)
+        return not os.path.exists(exe)
 
     def ensure_binary(self, progress=None):
         cls = type(self)
         found = cls.find()
-        if found:
+        if found and (not cls._is_ours(found) or cls._looks_valid(found)):
             return found
+        if found:                                       # our copy is truncated or not a program: fetch a fresh one
+            _silent_remove(found)
         asset = cls.asset_name()
         target = cls.exe_path()
         try:
             download(cls.BASE + asset, target, progress)
-            magic = open(target, "rb").read(4)
-            good = magic[:2] == b"MZ" if os.name == "nt" else magic == b"\x7fELF"
-            if os.path.getsize(target) < 1_000_000 or not good:
+            if not cls._looks_valid(target):
                 raise HelperUnavailable("The downloaded cloudflared file looks damaged or incomplete.")
             if os.name != "nt":
                 os.chmod(target, 0o755)
@@ -805,16 +856,16 @@ class QuickTunnel(_ProcessTunnel):
             import psutil
         except Exception:
             return 0
-        mine, n = os.path.normcase(os.path.abspath(cls.exe_path())), 0
+        mine, found = os.path.normcase(os.path.abspath(cls.exe_path())), []
         for p in psutil.process_iter(["exe"]):
             try:
                 exe = p.info.get("exe")
                 if exe and os.path.normcase(os.path.abspath(exe)) == mine:
-                    p.terminate()
-                    n += 1
+                    found.append(p)
             except Exception:
                 pass
-        return n
+        _terminate_and_wait(found)
+        return len(found)
 
 
 class SshTunnel(_ProcessTunnel):
@@ -846,7 +897,7 @@ class SshTunnel(_ProcessTunnel):
     def ensure_binary(self, progress=None):
         found = self.find()
         if not found:
-            raise HelperUnavailable(
+            raise UnsupportedHelper(
                 "The SSH client is not installed on this PC.\n"
                 "On Windows: Settings > System > Optional features > Add a feature > OpenSSH Client.")
         return found
@@ -868,15 +919,39 @@ class SshTunnel(_ProcessTunnel):
             import psutil
         except Exception:
             return 0
-        marker, n = cls.known_hosts(), 0
+        marker, found = cls.known_hosts(), []
         for p in psutil.process_iter(["cmdline"]):
             try:
                 if any(marker in arg for arg in (p.info.get("cmdline") or [])):
-                    p.terminate()
-                    n += 1
+                    found.append(p)
             except Exception:
                 pass
-        return n
+        _terminate_and_wait(found)
+        return len(found)
+
+
+def _terminate_and_wait(procs, grace=3):
+    """psutil processes: ask them to exit, wait a moment, then kill whatever is left."""
+    import psutil
+    for p in procs:
+        try:
+            p.terminate()
+        except Exception:
+            pass
+    try:
+        _, alive = psutil.wait_procs(procs, timeout=grace)
+    except Exception:
+        alive = procs
+    for p in alive:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    if alive:
+        try:
+            psutil.wait_procs(alive, timeout=2)
+        except Exception:
+            pass
 
 
 def _silent_remove(path):
@@ -1180,11 +1255,32 @@ class AutoSetup:
             raise TunnelError("Stopped.")
         return t
 
-    def _start_tunnel(self):
-        """Start the preferred public-link helper. Cloudflare (downloaded once) is the default; if it cannot be
-        downloaded or does not produce a link, fall back to the SSH client already on the PC. "ssh" never downloads anything."""
+    def _discard_tunnel(self, t):
+        """Forget a helper that failed to come up and make sure its process is gone."""
+        with self._tunnel_lock:
+            if self.tunnel is t:
+                self.tunnel = None
+        t.stop()
+
+    def _pause(self, secs, gen):
+        """Sleep before a retry; False when the link was stopped meanwhile (so the retry must not happen)."""
+        end = time.time() + secs
+        while time.time() < end:
+            if gen != self._tunnel_gen or self._closed.is_set():
+                return False
+            time.sleep(0.25)
+        return gen == self._tunnel_gen and not self._closed.is_set()
+
+    CLOUDFLARE_ATTEMPTS = 3
+    RETRY_WAIT = (2.0, 5.0)                                 # seconds before the 2nd and 3rd Cloudflare attempt
+
+    def _start_tunnel(self, gen=None):
+        """Start the preferred public-link helper. Cloudflare (downloaded once) is the default: a failed start is
+        retried (a damaged helper is replaced first), and if it still gives no link we fall back to the SSH client
+        already on the PC. "ssh" never downloads anything. `gen` is the stop-generation the caller started under."""
         port = self.r.port
-        gen = self._tunnel_gen
+        if gen is None:                                  # keep direct callers on the current start generation
+            gen = self._tunnel_gen
 
         def prog(done, total):
             self._step("tunnel", RUN, "Downloading the tunnel helper (one time)… "
@@ -1195,22 +1291,49 @@ class AutoSetup:
 
         if self._provider() == "ssh":
             t = self._spawn_tunnel(SshTunnel, port, gen)
-            t.start(status=status)
-            return t
-        t = self._spawn_tunnel(QuickTunnel, port, gen)
-        try:
-            t.start(progress=Throttle(prog), status=status)
-            return t
-        except TunnelError as first:                      # download failed, rate limit (429), blocked, timeout ...
-            if not SshTunnel.find() or gen != self._tunnel_gen:
-                raise
-            self._step("tunnel", RUN, "Cloudflare did not give a link. Trying SSH instead…")
-            t = self._spawn_tunnel(SshTunnel, port, gen)
             try:
                 t.start(status=status)
-            except TunnelError as second:
-                raise TunnelError(f"{first}\n\nThe SSH fallback also failed:\n{second}")
+            except Exception:
+                self._discard_tunnel(t)
+                raise
             return t
+        first, attempt, replaced = None, 0, False
+        while attempt < self.CLOUDFLARE_ATTEMPTS:
+            attempt += 1
+            t = self._spawn_tunnel(QuickTunnel, port, gen)
+            try:
+                t.start(progress=Throttle(prog), status=status)
+                return t
+            except Exception as e:                        # download failed, rate limit (429), blocked, timeout ...
+                self._discard_tunnel(t)
+                if not isinstance(e, TunnelError):
+                    raise
+                first = e
+                if gen != self._tunnel_gen or not e.retryable:
+                    break
+                if getattr(e, "bad_binary", False):       # the helper would not even launch: its copy was removed
+                    if replaced:
+                        break
+                    replaced, attempt = True, attempt - 1  # a fresh download is not one of the retries
+                    status("The tunnel helper could not run. Downloading a fresh copy…")
+                    continue
+                if attempt < self.CLOUDFLARE_ATTEMPTS:
+                    status(f"Cloudflare did not give a link. Retrying ({attempt + 1} of {self.CLOUDFLARE_ATTEMPTS})…")
+                    if not self._pause(self.RETRY_WAIT[min(attempt, len(self.RETRY_WAIT)) - 1], gen):
+                        break
+        if not SshTunnel.find() or gen != self._tunnel_gen:
+            raise first
+        self._step("tunnel", RUN, "Cloudflare did not give a link. Trying SSH instead…")
+        t = self._spawn_tunnel(SshTunnel, port, gen)
+        try:
+            t.start(status=status)
+        except TunnelError as second:
+            self._discard_tunnel(t)
+            raise TunnelError(f"{first}\n\nThe SSH fallback also failed:\n{second}")
+        except Exception:
+            self._discard_tunnel(t)
+            raise
+        return t
 
     def _tunnel(self):
         r = self.r
@@ -1227,7 +1350,7 @@ class AutoSetup:
         self._step("tunnel", RUN, "Preparing the public link…")
         gen = self._tunnel_gen
         try:
-            t = self._start_tunnel()
+            t = self._start_tunnel(gen)
         except TunnelError as e:
             if gen != self._tunnel_gen:                      # stopped while we were connecting: say nothing alarming
                 return self._step("tunnel", SKIP, "Stopped.")

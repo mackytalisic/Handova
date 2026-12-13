@@ -20,6 +20,7 @@ class ShareCfg:
         self.items = list(dict.fromkeys(items or []))
         self.live = None                    # fb_core.Share while it is running
         self.starting = False
+        self.pending = None                               # the Share being started (not live yet)
         self.stop_flag = False
         self.host = ""                      # the main address it was started on (for Copy / QR)
         self.addrs = []                     # one dict per local address: ip, kind, on (listening now), err
@@ -338,7 +339,7 @@ class SenderPage(ctk.CTkFrame):
                 self.tree.insert("", "end", iid=p, text="⚠  " + p, values=("Missing", ""), tags=("missing",))
                 continue
             isdir = os.path.isdir(p)
-            self.tree.insert("", "end", iid=p, text=("📁  " if isdir else "📄  ") + p,
+            self.tree.insert("", "end", iid=p, text=file_icon(p, isdir) + "  " + p,
                              values=("Folder" if isdir else "File", human(self.sizes[p]) if p in self.sizes else "…"))
             if p not in self.sizes:
                 threading.Thread(target=self._calc, args=(p,), daemon=True).start()
@@ -527,6 +528,8 @@ class SenderPage(ctk.CTkFrame):
                       on_transfer=lambda ip, name, done, total, c=c: self._transfer(c, ip, name, done, total),
                       name=c.name)
 
+        c.pending = share                                       # lets shutdown() stop a share that is still starting
+
         def work():
             try:
                 share.start(ips)
@@ -536,13 +539,13 @@ class SenderPage(ctk.CTkFrame):
         threading.Thread(target=work, daemon=True).start()
 
     def _start_failed(self, c, msg):
-        c.starting = False
+        c.starting, c.pending = False, None
         self.app.release_firewall_port(c.port)
         self._sync()
         show_error(self.app, f"“{c.name}” could not start.", details=msg)
 
     def _started(self, c, share, ips, main):
-        c.live, c.starting, c.stop_flag = share, False, False
+        c.live, c.starting, c.stop_flag, c.pending = share, False, False, None
         c.host = c.chosen = main
         c.seen_version = share.watcher.version if share.watcher else 0
         errs = share.proxy.bind_errors
@@ -814,6 +817,8 @@ class SenderPage(ctk.CTkFrame):
         for c in self.cfgs:
             if c.live:
                 c.live.stop()
+            if c.pending:                                   # still starting: its dufs must not outlive the app
+                c.pending.stop()
             t = self._teardown(c)
             if t:
                 threads.append(t)

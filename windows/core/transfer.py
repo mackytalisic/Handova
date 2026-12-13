@@ -13,6 +13,7 @@ Handova core (no GUI, standard library only).
 Can run on its own (Termux / Linux / macOS / Windows):
     python -m windows.core.transfer serve /path/one /path/two --port 8765 --pin 123456
 """
+import atexit
 import base64
 import glob
 import hmac
@@ -47,6 +48,65 @@ PORT_SPAN = 16                                   # "Nearby" looks for senders on
 SCAN_PORTS = range(DEFAULT_PORT, DEFAULT_PORT + PORT_SPAN)
 AUTH_USER = "fb"
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Every dufs process Handova starts is remembered here so none can outlive the app: Share.stop() ends its own,
+# and stop_child_processes() (also run at interpreter exit) is the safety net for anything still running.
+_CHILDREN, _CHILDREN_LOCK = set(), threading.Lock()
+
+
+def _track_child(proc):
+    with _CHILDREN_LOCK:
+        _CHILDREN.add(proc)
+
+
+def stop_processes(procs, grace=3.0):
+    """Ask every process to exit, wait for them together (at most `grace` seconds), and kill the stragglers."""
+    procs = [p for p in procs if p is not None]
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.terminate()
+        except Exception:
+            pass
+
+    deadline = time.monotonic() + grace
+    alive = []
+    for p in procs:
+        try:
+            p.wait(max(0.0, deadline - time.monotonic()))
+        except Exception:
+            alive.append(p)
+
+    for p in alive:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    kill_deadline = time.monotonic() + 2.0
+    still_alive = []
+    for p in alive:
+        try:
+            p.wait(max(0.0, kill_deadline - time.monotonic()))
+        except Exception:
+            try:
+                if p.poll() is None:
+                    still_alive.append(p)
+            except Exception:
+                still_alive.append(p)
+
+    with _CHILDREN_LOCK:
+        _CHILDREN.difference_update(procs)
+        _CHILDREN.update(still_alive)
+
+
+def stop_child_processes():
+    """Stop every dufs process this app started that is still running (app shutdown safety net)."""
+    with _CHILDREN_LOCK:
+        procs = list(_CHILDREN)
+    stop_processes(procs)
+
+
+atexit.register(stop_child_processes)
 IS_WIN = os.name == "nt"
 
 
@@ -1167,6 +1227,7 @@ class Share:
         self.proxy = None
         self.watcher = None
         self.tmp = None
+        self._stopped = False                             # set by stop(): a start still in flight must give up
         self.log = deque(maxlen=30)
 
     def start(self, binds=None):
@@ -1184,12 +1245,17 @@ class Share:
         backends = {}
         try:
             for root in tree.roots():
+                if self._stopped:
+                    raise RuntimeError("Sharing was stopped before it finished starting.")
                 inner = free_port()
                 cmd = [self.dufs, root, "--bind", "127.0.0.1", "--port", str(inner)]    # read-only by default
                 proc = subprocess.Popen(cmd, env=env, cwd=self.tmp, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding="utf-8", errors="replace", creationflags=NOWIN)
                 self.procs.append(proc)
+                _track_child(proc)
+                if self._stopped:                         # stop() ran while this dufs was being launched
+                    raise RuntimeError("Sharing was stopped before it finished starting.")
                 threading.Thread(target=self._read, args=(proc,), daemon=True).start()
                 backends[root] = inner
                 for _ in range(60):                       # wait for dufs to listen (max ~6 s)
@@ -1205,6 +1271,8 @@ class Share:
                                     watcher=self.watcher, label=self.name, tree=tree, backends=backends,
                                     inner_auth="Basic " + base64.b64encode(f"{AUTH_USER}:{secret}".encode()).decode()
                                     ).start(binds)
+            if self._stopped:                             # stop() came in while the proxy was starting
+                raise RuntimeError("Sharing was stopped before it finished starting.")
         except OSError as e:
             self.stop()
             raise RuntimeError(f"Could not start sharing on port {self.port} ({e.strerror or e}).")
@@ -1231,16 +1299,17 @@ class Share:
         return bool(self.procs and all(p.poll() is None for p in self.procs) and self.proxy and self.proxy.httpd)
 
     def stop(self):
-        if self.watcher:
-            self.watcher.stop()
-        if self.proxy:
-            self.proxy.stop()
-        for p in self.procs:
-            if p.poll() is None:
-                p.terminate()
-        if self.tmp:
-            shutil.rmtree(self.tmp, ignore_errors=True)
-            self.tmp = None
+        self._stopped = True
+        try:
+            if self.watcher:
+                self.watcher.stop()
+            if self.proxy:
+                self.proxy.stop()
+        finally:                                          # the dufs processes must end even if the above raised
+            stop_processes(self.procs)                    # terminate, wait, then kill any that ignore it
+            if self.tmp:
+                shutil.rmtree(self.tmp, ignore_errors=True)   # dufs ran in here, so remove it only after it exited
+                self.tmp = None
 
 
 # ------------------------------------------------------------------ history

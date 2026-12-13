@@ -85,6 +85,7 @@ class ReceiverPage(ctk.CTkFrame):
         self.working = False                             # a download (incl. its preparation) is running
         self.paused = None                               # a paused / interrupted download that can be resumed
         self._plan = None                                # what the running download is (saved when it pauses)
+        self.queue = []                                  # downloads waiting for the running one to finish
         self._watch_gen = 0                              # bumped to stop the live-update watcher
         self._refreshing = self._again = False
         self._indexing = self._reindex = False
@@ -149,7 +150,10 @@ class ReceiverPage(ctk.CTkFrame):
         self.dl_all.pack(side="right", padx=(6, 0))
         self.dl_sel = button(bar, "⬇  Download selected", lambda: self.download(False), "primary", 180)
         self.dl_sel.pack(side="right")
+        self.q_clear = button(bar, "Clear queue", self.clear_queue, "flat", 90)
+        self.q_lbl = ctk.CTkLabel(bar, text="", text_color=WARN, font=F(12))
         self._dest_label()
+        self._queue_ui()
 
         self.prog = ProgressPanel(self, "■  Cancel", self.cancel, self.toggle_pause)
         self.prog.pack(fill="x", pady=(12, 0))
@@ -506,7 +510,7 @@ class ReceiverPage(ctk.CTkFrame):
             path = f"{base}/{e['Name']}" if base else e["Name"]
             iid = "p:" + path
             isdir = e.get("IsDir", False)
-            self.tree.insert(parent, "end", iid=iid, text=("📁  " if isdir else "📄  ") + e["Name"],
+            self.tree.insert(parent, "end", iid=iid, text=file_icon(e["Name"], isdir) + "  " + e["Name"],
                              values=("" if isdir else human(e.get("Size", 0)),))
             self.nodes[iid] = (path, isdir, max(e.get("Size", 0), 0))
             if isdir:
@@ -557,7 +561,7 @@ class ReceiverPage(ctk.CTkFrame):
         self._clear_tree()
         for path, isdir, size in hits[:500]:
             iid = "p:" + path
-            self.tree.insert("", "end", iid=iid, text=("📁  " if isdir else "📄  ") + path, values=("" if isdir else human(size),))
+            self.tree.insert("", "end", iid=iid, text=file_icon(path, isdir) + "  " + path, values=("" if isdir else human(size),))
             self.nodes[iid] = (path, isdir, size)
         set_empty(self.ph, not hits)
         self.ph.configure(text="No matches")
@@ -577,26 +581,57 @@ class ReceiverPage(ctk.CTkFrame):
     def download(self, everything):
         if self.cur is None or self.env is None:
             return messagebox.showinfo(APP_NAME, "Connect to a sender first.")
-        if self.working:
-            return
-        if self.paused:
-            return messagebox.showinfo(APP_NAME, "A download is paused. Resume it or cancel it before starting another.",
-                                       parent=self.app)
         if everything:
             picks = [("", True, 0)]
         else:
             picks = [self.nodes[i] for i in self.tree.selection() if i in self.nodes]
             if not picks:
                 return messagebox.showinfo(APP_NAME, "Select files or folders to download.")
+        if self.working or self.paused:                  # something is already downloading: line this one up
+            item = {"src": dict(self.sources[self.cur]), "dest": self.dest, "picks": [list(p) for p in picks]}
+            if any((q["src"].get("host"), q["src"].get("port"), q["dest"], q["picks"]) ==
+                   (item["src"].get("host"), item["src"].get("port"), item["dest"], item["picks"]) for q in self.queue):
+                return messagebox.showinfo(APP_NAME, "That download is already in the queue.", parent=self.app)
+            self.queue.append(item)
+            self._queue_ui()
+            return
         self._begin_job(picks, self.env, self.dest, dict(self.sources[self.cur]), False, [])
+
+    def _queue_ui(self):
+        """Show how many downloads are waiting and relabel the buttons to say they will queue."""
+        n = len(self.queue)
+        busy = self.working or bool(self.paused)
+        self.dl_sel.configure(text="＋  Queue selected" if busy else "⬇  Download selected")
+        self.dl_all.configure(text="Queue all" if busy else "Download all")
+        self.q_lbl.pack_forget()
+        self.q_clear.pack_forget()
+        if n:
+            self.q_lbl.configure(text=f"{n} queued")
+            self.q_lbl.pack(side="left", padx=(12, 4))
+            self.q_clear.pack(side="left")
+
+    def clear_queue(self):
+        self.queue.clear()
+        self._queue_ui()
+
+    def _start_next(self):
+        """Start the next queued download once nothing is running or paused."""
+        if self.working or self.paused or not self.queue:
+            return
+        item = self.queue.pop(0)
+        self._queue_ui()
+        try:
+            self._begin_job([tuple(x) for x in item["picks"]], DavClient(item["src"]), item["dest"], item["src"], False, [])
+        except Exception as e:
+            ui(self.prog.idle, f"Skipped a queued download: {e}")
+            self.after(0, self._start_next)
 
     def _begin_job(self, picks, env, dest, src, resuming, files):
         self.working, self.cancelled = True, False
         self.job = Cancel()
         self.paused = None
         self._plan = {"src": src, "dest": dest, "picks": [list(p) for p in picks], "files": list(files)}
-        self.dl_sel.configure(state="disabled")
-        self.dl_all.configure(state="disabled")
+        self._queue_ui()
         self.prog.begin("Resuming the download…" if resuming else "Checking the files on the sender…")
         threading.Thread(target=self._run, args=(picks, env, dest, src, resuming), daemon=True).start()
 
@@ -718,8 +753,7 @@ class ReceiverPage(ctk.CTkFrame):
                 and p.get("dest") and p["picks"]):
             return
         self.paused = self._plan = p
-        self.dl_sel.configure(state="disabled")
-        self.dl_all.configure(state="disabled")
+        self._queue_ui()
         n = len(p.get("files") or [])
         self.prog.paused(f"Paused download{f' ({n} file(s))' if n else ''} to {p['dest']} — press Resume to continue")
 
@@ -729,6 +763,7 @@ class ReceiverPage(ctk.CTkFrame):
         self.paused = self._plan
         self._save_paused()
         self.prog.paused(msg)
+        self._queue_ui()
 
     def toggle_pause(self):
         if self.working and self.job and not self.cancelled:
@@ -760,8 +795,8 @@ class ReceiverPage(ctk.CTkFrame):
         if ok:
             self.prog.bar.set(1)
             self.app.notify("Download complete")
-        self.dl_sel.configure(state="normal")
-        self.dl_all.configure(state="normal")
+        self._queue_ui()
+        self._start_next()
 
     def cancel(self):
         if self.paused and not self.working:
@@ -785,10 +820,11 @@ class ReceiverPage(ctk.CTkFrame):
                 self.job.set()
 
     def busy(self):
-        return self.working
+        return self.working or bool(self.queue)
 
     def shutdown(self):
         self._watch_gen += 1
+        self.queue.clear()
         if self.job and self._plan and not self.cancelled:   # quitting mid-download: keep it resumable
             self._save_paused()
             self.job.set(keep=True)

@@ -127,8 +127,12 @@ try: ns.install_dufs(); check("dufs install: offline -> readable error", False)
 except ns.InstallError as e: check("dufs install: offline -> readable error", "Could not download dufs" in str(e))
 
 # ---------- fake cloudflared
-tools = ns.tools_dir(); os.makedirs(tools, exist_ok=True)
-fake = ns.QuickTunnel.exe_path()
+fake_dir = tempfile.mkdtemp(prefix="hv-cloudflared-")
+fake = os.path.join(fake_dir, "cloudflared")
+real_qexe = ns.QuickTunnel.__dict__["exe_path"]
+ns.QuickTunnel.exe_path = classmethod(lambda cls: fake)
+real_retry_wait = ns.AutoSetup.RETRY_WAIT
+ns.AutoSetup.RETRY_WAIT = (0.0, 0.0)           # keep this mocked workflow fast; timings are defined on the class
 def write_fake(body):
     open(fake, "w").write("#!/usr/bin/env python3\n" + body); os.chmod(fake, 0o755)
 write_fake("import sys,time\nprint('INF Requesting new quick Tunnel', flush=True)\nprint('INF |  https://fake-demo-abc.trycloudflare.com  |', flush=True)\ntime.sleep(60)\n")
@@ -177,7 +181,9 @@ ns.download = dead_download
 rep = ns.Report(8901, "ssh-test")
 a = ns.AutoSetup(rep, {"tunnel_provider": lambda: "cloudflare"})
 t = a._start_tunnel()
-check("fallback: cloudflared download fails -> SSH link is used", isinstance(t, ns.SshTunnel) and t.url == "https://fallback1.lhr.life" and len(dl_calls) == 1)
+check("fallback: cloudflared download retries 3 times -> SSH link is used",
+      isinstance(t, ns.SshTunnel) and t.url == "https://fallback1.lhr.life" and
+      len(dl_calls) == ns.AutoSetup.CLOUDFLARE_ATTEMPTS)
 t.stop(); dl_calls.clear()
 a = ns.AutoSetup(rep, {"tunnel_provider": lambda: "ssh"})
 t = a._start_tunnel()
@@ -185,9 +191,15 @@ check("provider ssh: used directly, nothing downloaded", isinstance(t, ns.SshTun
 t.stop()
 # cloudflared runs but is rate limited (HTTP 429): still falls back to SSH
 ns.download = real_dl; ns.QuickTunnel.find = real_qfind
-write_fake("print('quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed', flush=True)\n")
+try: os.remove(fake + ".attempts")
+except OSError: pass
+write_fake("open(__file__ + '.attempts', 'a').write('x\\n')\n"
+           "print('quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed', flush=True)\n")
 t = ns.AutoSetup(rep, {"tunnel_provider": lambda: "cloudflare"})._start_tunnel()
-check("fallback: cloudflared 429 -> SSH link is used", isinstance(t, ns.SshTunnel) and t.url == "https://fallback1.lhr.life")
+attempt_count = len(open(fake + ".attempts").readlines())
+check("fallback: cloudflared 429 retries 3 times -> SSH link is used",
+      isinstance(t, ns.SshTunnel) and t.url == "https://fallback1.lhr.life" and
+      attempt_count == ns.AutoSetup.CLOUDFLARE_ATTEMPTS)
 t.stop()
 ns.QuickTunnel.find = classmethod(lambda cls: None); ns.download = dead_download
 ns.SshTunnel.find = classmethod(lambda cls: None)
@@ -196,6 +208,7 @@ except ns.HelperUnavailable as e: check("fallback: no ssh either -> cloudflared'
 try: ns.AutoSetup(rep, {"tunnel_provider": lambda: "ssh"})._start_tunnel(); check("provider ssh without ssh installed -> says how to get it", False)
 except ns.HelperUnavailable as e: check("provider ssh without ssh installed -> says how to get it", "OpenSSH" in str(e))
 ns.QuickTunnel.find, ns.download, ns.SshTunnel.find = real_qfind, real_dl, real_find
+ns.AutoSetup.RETRY_WAIT = real_retry_wait
 # a whole run with the SSH provider tells the share which header to trust
 ns.SshTunnel.find = classmethod(lambda cls: fake_ssh)
 seen = []
@@ -291,5 +304,7 @@ real = ns.time.sleep; ns.time.sleep = lambda s: None
 aa.run(router=False, tunnel="auto"); ns.time.sleep = real
 check("flow J (nothing listening): server FAIL, no tunnel attempted", rr.steps["server"].state == ns.FAIL and rr.tunnel_url is None and ns.headline(rr)[0] == "bad")
 
+ns.QuickTunnel.exe_path = real_qexe
+shutil.rmtree(fake_dir, ignore_errors=True)
 print("\n%d failure(s)" % len(fails) if fails else "\nALL PASSED")
 sys.exit(1 if fails else 0)
