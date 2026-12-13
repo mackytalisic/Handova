@@ -16,7 +16,7 @@ android {
         applicationId 'com.handova.android'
         minSdk 29
         targetSdk 35
-        versionCode 3
+        versionCode 4
         versionName handovaVersion
     }
     sourceSets.main.jniLibs.srcDir(cloudflaredLibs.get().asFile)
