@@ -49,7 +49,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Serves selected files and folders over WebDAV so a computer running Handova (or any browser) can download them.
+ * Serves selected files and folders over WebDAV so a computer running PasSend (or any browser) can download them.
  * Every share has its own port and PIN. The UI reads the live state straight from {@link #LIVE}.
  */
 public class ShareService extends Service {
@@ -242,7 +242,7 @@ public class ShareService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         String action = i == null ? null : i.getAction();
-        if (ACTION_START.equals(action) || !LIVE.isEmpty()) foreground("Starting Handova shares…");
+        if (ACTION_START.equals(action) || !LIVE.isEmpty()) foreground("Starting PasSend shares…");
         if (ACTION_STOP_ALL.equals(action)) {
             for (String id : new ArrayList<>(LIVE.keySet())) stopShare(id);
         } else if (ACTION_STOP.equals(action)) {
@@ -291,13 +291,13 @@ public class ShareService extends Service {
     private Notification note(String text) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Handova sharing", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "PasSend sharing", NotificationManager.IMPORTANCE_LOW));
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stopAll = PendingIntent.getService(this, 1, new Intent(this, ShareService.class).setAction(ACTION_STOP_ALL),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this, CHANNEL).setContentTitle("Handova is sharing").setContentText(text)
+        return new Notification.Builder(this, CHANNEL).setContentTitle("PasSend is sharing").setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_upload).setContentIntent(open).setOngoing(true)
                 .addAction(new Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                         "Stop sharing", stopAll).build()).build();
@@ -313,13 +313,13 @@ public class ShareService extends Service {
         try {
             if (wake == null) {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Handova:share");
+                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PasSend:share");
                 wake.setReferenceCounted(false);
             }
             if (!wake.isHeld()) wake.acquire();
             if (wifi == null) {
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Handova:share");
+                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PasSend:share");
                 wifi.setReferenceCounted(false);
             }
             if (!wifi.isHeld()) wifi.acquire();
@@ -943,11 +943,11 @@ public class ShareService extends Service {
 
     private String listingPage(Live l, String path, Node n) {
         StringBuilder b = new StringBuilder("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                + "<title>Handova</title><style>body{margin:0;background:#0d0f13;color:#e7eaf0;font:15px system-ui,sans-serif}"
+                + "<title>PasSend</title><style>body{margin:0;background:#0d0f13;color:#e7eaf0;font:15px system-ui,sans-serif}"
                 + "header{padding:18px 16px;background:#12151b;border-bottom:1px solid #272d38;font-weight:600}"
                 + "header small{display:block;color:#8b94a5;font-weight:400;margin-top:4px;word-break:break-all}"
                 + "a{display:flex;justify-content:space-between;gap:12px;padding:14px 16px;color:#e7eaf0;text-decoration:none;border-bottom:1px solid #1b2029}"
-                + "span.s{color:#8b94a5;white-space:nowrap}span.n{overflow-wrap:anywhere}</style><header>Handova · ")
+                + "span.s{color:#8b94a5;white-space:nowrap}span.n{overflow-wrap:anywhere}</style><header>PasSend · ")
                 .append(xml(l.name)).append("<small>/").append(xml(path)).append("</small></header>");
         if (!path.isEmpty()) {
             int k = path.lastIndexOf('/');

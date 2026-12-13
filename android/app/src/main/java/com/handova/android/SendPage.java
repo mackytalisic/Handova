@@ -864,7 +864,7 @@ final class SendPage {
                 sub.setLineSpacing(0, 1.2f);
                 card.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 10, 0, 12));
                 LinearLayout bs = Ui.horizontal(a);
-                bs.addView(Ui.button(a, "Copy", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "Handova", ip + ":" + l.port + " " + l.pin)), Ui.weight(1));
+                bs.addView(Ui.button(a, "Copy", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "PasSend", ip + ":" + l.port + " " + l.pin)), Ui.weight(1));
                 bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showQr(a, ip, l.port, l.pin, l.name)),
                         Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
                 card.addView(bs);
@@ -902,7 +902,7 @@ final class SendPage {
                 sub.setLineSpacing(0, 1.2f);
                 lc.addView(sub, Ui.margins(Ui.lp(-1, -2), a, 0, 6, 0, 12));
                 LinearLayout bs = Ui.horizontal(a);
-                bs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "Handova", tun.url() + " " + l.pin)), Ui.weight(1));
+                bs.addView(Ui.button(a, "Copy link", R.drawable.ic_copy, Ui.GHOST, v -> Dialogs.copy(a, "PasSend", tun.url() + " " + l.pin)), Ui.weight(1));
                 bs.addView(Ui.button(a, "QR code", R.drawable.ic_qr, Ui.PRIMARY, v -> Dialogs.showLinkQr(a, tun.url(), l.pin, l.name)),
                         Ui.margins(Ui.weight(1), a, 10, 0, 0, 0));
                 lc.addView(bs);

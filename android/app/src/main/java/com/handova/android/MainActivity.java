@@ -51,6 +51,14 @@ public class MainActivity extends Activity {
         }
     };
 
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setStatusBarColor(Ui.BG);
@@ -79,9 +87,9 @@ public class MainActivity extends Activity {
         header = Ui.horizontal(this);
         header.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 8));
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_handova);
+        logo.setImageResource(R.drawable.ic_pas_send);
         header.addView(logo, Ui.lp(Ui.dp(this, 30), Ui.dp(this, 30)));
-        TextView title = Ui.text(this, "Handova", 20, Ui.TEXT, true);
+        TextView title = Ui.text(this, "PasSend  ·  v" + appVersion(), 20, Ui.TEXT, true);
         header.addView(title, Ui.margins(Ui.weight(1), this, 10, 0, 0, 0));
         badge = Ui.text(this, "", 12, Ui.OK, true);
         badge.setPadding(Ui.dp(this, 12), Ui.dp(this, 7), Ui.dp(this, 12), Ui.dp(this, 7));
@@ -213,7 +221,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ shared helpers for the pages
     void scan(Consumer<String> cb) {
         scanCallback = cb;
-        new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Scan the Handova share QR")
+        new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Scan the PasSend share QR")
                 .setBeepEnabled(false).setOrientationLocked(true).initiateScan();
     }
 

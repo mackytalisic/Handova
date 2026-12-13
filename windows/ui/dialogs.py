@@ -199,7 +199,7 @@ class Dialog(ctk.CTkToplevel):
             return
         try:
             if os.name == "nt":
-                self.iconbitmap(app_asset("handova.ico"))
+                self.iconbitmap(app_asset("pas_send.ico"))
             self._fb_icon = ImageTk.PhotoImage(brand_image(64))
             self.iconphoto(False, self._fb_icon)
             self._fb_icon_set = True
@@ -233,11 +233,11 @@ class QRShowDialog(Dialog):
         super().__init__(app, "Share with QR", 420, 600)
         self.host, self.port, self.pin, self.url = host, port, pin, url
         self.name = name or socket.gethostname()
-        self.heading("Scan to connect", "Open Handova ▸ Receive ▸ Scan QR on the other device, "
+        self.heading("Scan to connect", "Open PasSend ▸ Receive ▸ Scan QR on the other device, "
                      "or use the phone-browser code.", 372)
-        self.seg = ctk.CTkSegmentedButton(self, values=["Handova app", "Phone browser"], command=self.render,
+        self.seg = ctk.CTkSegmentedButton(self, values=["PasSend app", "Phone browser"], command=self.render,
                                           height=CTL_H, font=F(13))
-        self.seg.set("Phone browser" if url else "Handova app")
+        self.seg.set("Phone browser" if url else "PasSend app")
         self.seg.pack(padx=DLG_PAD, pady=(0, 12), fill="x")
         self.img = ctk.CTkLabel(self, text="")
         self.img.pack(pady=4)
@@ -246,15 +246,15 @@ class QRShowDialog(Dialog):
         row = self.footer()
         button(row, "Save image", self.save, "ghost", 120).pack(side="left")
         button(row, "Close", self.destroy, "primary", 100).pack(side="right")
-        self.render("Phone browser" if url else "Handova app")
+        self.render("Phone browser" if url else "PasSend app")
 
     def payload(self, mode):
         if self.url:                                          # public https link
-            if mode == "Handova app":                         # same link + PIN: Handova on a PC reads it; a browser ignores the PIN
+            if mode == "PasSend app":                         # same link + PIN: PasSend on a PC reads it; a browser ignores the PIN
                 from urllib.parse import quote
                 return f"{self.url}/?pin={quote(self.pin)}&name={quote(self.name)}"
             return self.url
-        if mode == "Handova app":
+        if mode == "PasSend app":
             return make_payload(self.host, self.port, self.pin, self.name)
         return f"http://{self.host}:{self.port}/"
 
@@ -263,7 +263,7 @@ class QRShowDialog(Dialog):
         self.pil = qrcode.make(self.payload(mode), box_size=8, border=2).convert("RGB")
         self.cimg = ctk.CTkImage(self.pil, size=(300, 300))
         self.img.configure(image=self.cimg)
-        if mode == "Handova app":
+        if mode == "PasSend app":
             self.caption.configure(text=f"{self.host}:{self.port}   •   PIN {self.pin}")
         else:
             where = self.url or f"http://{self.host}:{self.port}/"
@@ -330,7 +330,7 @@ class TailscaleDialog(Dialog):
             return
         self.found[ip] = res
         v = list(self.tree.item(ip, "values"))
-        v[2] = "● sharing with Handova" if len(res) == 1 else f"● {len(res)} shares"
+        v[2] = "● sharing with PasSend" if len(res) == 1 else f"● {len(res)} shares"
         self.tree.item(ip, values=v)
         if len(res) > 1:                                    # one extra row per share (each has its own port + PIN)
             pos = self.tree.index(ip) + 1
@@ -352,7 +352,7 @@ class TailscaleDialog(Dialog):
 
 
 class NearbyDialog(Dialog):
-    """Finds Handova senders on Wi-Fi / LAN / hotspot / Bluetooth-PAN subnets."""
+    """Finds PasSend senders on Wi-Fi / LAN / hotspot / Bluetooth-PAN subnets."""
 
     def __init__(self, app, on_pick, owner=None):
         super().__init__(app, "Nearby senders", 580, 560, owner=owner)
@@ -402,7 +402,7 @@ class NearbyDialog(Dialog):
         if res:
             self.status.configure(text=f"Found {len(res)} share(s). Select one and enter its PIN next.", text_color=OK)
         else:
-            self.status.configure(text="No Handova senders found.", text_color=WARN)
+            self.status.configure(text="No PasSend senders found.", text_color=WARN)
             self.hint.configure(text="Check that sharing is started, both devices are on the same Wi-Fi / LAN / hotspot, "
                                      "and the sender's firewall allows the port. Guest or public Wi-Fi often blocks "
                                      f"device-to-device traffic. Only ports {DEFAULT_PORT}–{DEFAULT_PORT + PORT_SPAN - 1} "
@@ -473,7 +473,7 @@ class AddSourceDialog(Dialog):
     def fill(self, text):
         d = parse_payload(text)
         if not d:
-            return show_error(self.app, "This QR code is not a Handova code.", owner=self)
+            return show_error(self.app, "This QR code is not a PasSend code.", owner=self)
         self.on_ok(d)
         self.destroy()
 
@@ -508,7 +508,7 @@ class AddSourceDialog(Dialog):
         pick = next((i for i, n in enumerate(labels) if any(k in n.lower() for k in ("virtual", "phone", "droidcam", "iriun", "camo", "poco"))), 0)
         self.camera_menu.set(labels[pick])
         self.camera_scan_btn.configure(state="normal")
-        self.camera_status.configure(text="Pick a camera and press Scan. Hold a Handova QR code in view.", text_color=MUTED)
+        self.camera_status.configure(text="Pick a camera and press Scan. Hold a PasSend QR code in view.", text_color=MUTED)
 
     def _camera_picked(self, _label):
         if self._camera and self._camera.alive():  # switch camera while scanning
@@ -552,7 +552,7 @@ class AddSourceDialog(Dialog):
         photo = ctk.CTkImage(light_image=img, dark_image=img, size=(224, max(1, round(224 * img.height / img.width))))
         self.camera_view.configure(image=photo)
         self.camera_view.image = photo
-        self.camera_status.configure(text="Scanning… hold a Handova QR code in view.", text_color=MUTED)
+        self.camera_status.configure(text="Scanning… hold a PasSend QR code in view.", text_color=MUTED)
 
     def _camera_done(self, scanner, text, error):
         if scanner is not self._camera or not self.winfo_exists():
@@ -560,7 +560,7 @@ class AddSourceDialog(Dialog):
         self._camera = None
         self._reset_camera_ui()
         if text:
-            self.camera_status.configure(text="Handova QR code detected.", text_color=OK)
+            self.camera_status.configure(text="PasSend QR code detected.", text_color=OK)
             return self.fill(text)
         log_diagnostic("Camera scanner", f"{type(error).__name__}: {error}")
         self.camera_status.configure(text="Camera could not start. See Settings > Diagnostics & Logs.", text_color=WARN)
@@ -600,7 +600,7 @@ class AddSourceDialog(Dialog):
         except Exception:
             clip = None
         if clip is None:
-            return messagebox.showwarning(APP_NAME, "Copy a QR image or Handova address first, then click Paste.", parent=self)
+            return messagebox.showwarning(APP_NAME, "Copy a QR image or PasSend address first, then click Paste.", parent=self)
         d, why = parse_sender_details(clip)
         if not d:
             return show_error(self.app, why, title="Can't use the pasted details", kind="warning", owner=self)
@@ -649,10 +649,10 @@ class AddSourceDialog(Dialog):
 
 class CloseDialog(Dialog):
     def __init__(self, app, busy, on_choice):
-        super().__init__(app, "Close Handova", 440, 270)
+        super().__init__(app, "Close PasSend", 440, 270)
         self.on_choice = on_choice
         msg = ("Sharing and downloads keep going from the system tray." if busy
-               else "Handova can wait in the system tray, ready to share.")
+               else "PasSend can wait in the system tray, ready to share.")
         row = self.footer()
         button(row, "Run in background", lambda: self.pick("tray"), "primary", 160).pack(side="right")
         button(row, "Cancel", self.destroy, "flat", 80).pack(side="right", padx=8)
@@ -712,7 +712,7 @@ class SettingsDialog(Dialog):
         self.rc_loading = ctk.CTkProgressBar(body, mode="indeterminate", height=5)
         self.rc_loading.pack(fill="x", padx=16, pady=(2, 4))
         self.rc_loading.start()
-        lab("Bundled with Handova (about 2 MB) -- there is nothing to configure.", text_color=MUTED, font=F(12),
+        lab("Bundled with PasSend (about 2 MB) -- there is nothing to configure.", text_color=MUTED, font=F(12),
             wraplength=520, pady=(2, 20))
         self.refresh_rc()
 
@@ -730,9 +730,9 @@ class SettingsDialog(Dialog):
             button(row, "Remove rule", lambda: self.fw(False), "ghost", 110).pack(side="left")
             self.fw_state = lab("", text_color=MUTED)
             self.refresh_fw()
-            lab("Handova firewall rules", font=F(13, True), pady=(8, 4))
+            lab("PasSend firewall rules (existing names start with Handova-)", font=F(13, True), pady=(8, 4))
             f, self.fw_rules, self.fw_rules_empty = make_tree(
-                body, ("state",), "No Handova rules found", show="tree headings", selectmode="browse", height=4)
+                body, ("state",), "No PasSend firewall rules found", show="tree headings", selectmode="browse", height=4)
             self.fw_rules.heading("#0", text="Port", anchor="w")
             self.fw_rules.column("#0", width=100, stretch=False)
             self.fw_rules.heading("state", text="Status", anchor="w")
@@ -758,8 +758,8 @@ class SettingsDialog(Dialog):
 
         # -- cache / app data on disk
         section("Storage")
-        lab("Handova's settings and what it has sent / received are saved here (not the shared files "
-            "themselves).", text_color=MUTED, font=F(12), wraplength=520)
+        lab("PasSend settings and transfer history stay in the existing %APPDATA%\\Handova folder (not the "
+            "shared files themselves).", text_color=MUTED, font=F(12), wraplength=520)
         self.cache_state = lab("Checking…", text_color=MUTED, wraplength=520, pady=(4, 2))
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(anchor="w", padx=16, pady=(4, 2))
@@ -800,7 +800,7 @@ class SettingsDialog(Dialog):
         self.refresh_cache_state()
 
     def reset_cache_settings(self):
-        if not messagebox.askyesno(APP_NAME, "Reset Handova's settings to their defaults? Your shares and saved "
+        if not messagebox.askyesno(APP_NAME, "Reset PasSend's settings to their defaults? Your shares and saved "
                                    "senders are kept.", parent=self):
             return
         self.app.settings.clear()
@@ -831,7 +831,7 @@ class SettingsDialog(Dialog):
             if ver:
                 ui(self._rc_show, f"{ver}\n{path}\nSource: {src}", MUTED)
             else:
-                ui(self._rc_show, "dufs not found -- this build may be missing it; try reinstalling Handova, or "
+                ui(self._rc_show, "dufs not found -- this build may be missing it; try reinstalling PasSend, or "
                                   "run “winget install sigoden.Dufs”.", WARN)
         threading.Thread(target=work, daemon=True).start()
 
@@ -901,7 +901,7 @@ class DufsMissingDialog(Dialog):
     def __init__(self, app):
         super().__init__(app, "dufs needed", 520, 540)
         self.heading("dufs wasn't found",
-                     "Handova uses dufs to send files. It can download the official copy for you "
+                     "PasSend uses dufs to send files. It can download the official copy for you "
                      "(about 2 MB, checked against GitHub's published checksum), or you can point it at one "
                      "you already have.", 472)
         self.msg = self.label("", text_color=WARN, wraplength=472, justify="left")
@@ -998,7 +998,7 @@ class DufsMissingDialog(Dialog):
         if self.app.redetect_dufs():
             self.destroy()
         else:
-            self.msg.configure(text="Still not found. You may need to restart Handova after installing.", text_color=WARN)
+            self.msg.configure(text="Still not found. You may need to restart PasSend after installing.", text_color=WARN)
 
 
 class DiagnosticsDialog(Dialog):
@@ -1294,19 +1294,19 @@ class NetworkGuideDialog(Dialog):
          "On the receiving device tap Nearby to find the sender automatically. Guest and public Wi-Fi often "
          "block device-to-device traffic."),
         ("Phone hotspot (or PC Mobile Hotspot)",
-         "Turn on a hotspot on one device and join the other to it — no internet needed. Handova lists it as "
+         "Turn on a hotspot on one device and join the other to it — no internet needed. PasSend lists it as "
          "“Hotspot” (Android 192.168.43.x, iPhone 172.20.10.x, Windows 192.168.137.x) and it behaves like Wi-Fi."),
         ("Bluetooth",
          "Files can't go over raw Bluetooth, but Windows can build a network over it (Personal Area Network). "
-         "Pair both devices, then on the other one choose “Join a personal area network”. Handova shows it as "
+         "Pair both devices, then on the other one choose “Join a personal area network”. PasSend shows it as "
          "“Bluetooth PAN”. Expect slow speeds, roughly 1–3 Mbit/s."),
         ("Tailscale / VPN — any network",
          "Install Tailscale on both devices and sign in to the same account. Use the Tailscale button when adding a "
          "sender to pick from your devices. Traffic is encrypted and works across different networks."),
         ("Over the internet",
-         "Handova sets this up for you when you start a share. It adds the firewall rule, asks your router to open the port "
+         "PasSend sets this up for you when you start a share. It adds the firewall rule, asks your router to open the port "
          "(UPnP), and checks from the outside whether it really works. Many ISPs (especially mobile data and some fiber plans) "
-         "share one public IP between customers (CGNAT); then no router setting can help, so Handova can create a free "
+         "share one public IP between customers (CGNAT); then no router setting can help, so PasSend can create a free "
          "public https link instead. That link works from any network and in any browser. Direct connections "
          "are not encrypted; use Tailscale or the https link when that matters."),
         ("Can't connect?",

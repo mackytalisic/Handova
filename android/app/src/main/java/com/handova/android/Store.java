@@ -19,7 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Everything Handova keeps on the phone: senders, shares, settings and the transfer history. */
+/** Everything PasSend keeps on the phone: senders, shares, settings and the transfer history. */
 final class Store {
     private Store() {}
 

@@ -1,23 +1,23 @@
-# Handova
+# PasSend
 
-Handova transfers files between a Windows desktop sender/receiver and an Android companion. The desktop GUI uses Python and CustomTkinter; desktop code lives in the `windows/` package. The Android client is a native Java app with Send, Receive, and History pages, nearby discovery, QR pairing, and background transfers.
+PasSend transfers files between a Windows desktop sender/receiver and an Android companion. The desktop GUI uses Python and CustomTkinter; desktop code lives in the `windows/` package. The Android client is a native Java app with Send, Receive, and History pages, nearby discovery, QR pairing, and background transfers.
 
 Receiver QR pairing reads image files and clipboard images with Pillow and pyzbar. Camera scanning runs inside the app (no browser): a camera dropdown lists every Windows DirectShow video device, including phone/virtual cameras such as DroidCam, Iriun, Camo and OBS, and a small live preview shows while scanning. Frames come from a small built-in DirectShow module (`windows/utils/dshow.py`, comtypes only) and are decoded with pyzbar, so no OpenCV or numpy is bundled. Cameras that only exist as Media Foundation devices will not be listed; use Image or Paste for those.
 
 ## Version
 
-Current stable release: `v1.0.0`.
+Current stable release: `v1.0.1`.
 
 ## Repository layout
 
-- `app.py`, `windows/` — desktop launcher and package, organized into `ui/`, `core/`, and `utils/`. In a built app, icons are in `assets/` and helper programs in `bin/`, both directly beside `Handova.exe`; there is no `windows/` folder in the build. `assets/` at the project root is used if it exists, otherwise `windows/assets/`.
+- `app.py`, `windows/` — desktop launcher and package, organized into `ui/`, `core/`, and `utils/`. In a built app, icons are in `assets/` and helper programs in `bin/`, both directly beside `PasSend.exe`; there is no `windows/` folder in the build. `assets/` at the project root is used if it exists, otherwise `windows/assets/`.
 - `android/app/src/main/` — Android app source and resources.
 - `build.py`, `build.bat`, `build/`, `dist/`, `requirements.txt` — Windows packaging configuration and outputs.
 - `README-ANDROID.md` — Android build notes.
 
 ## Sharing (addresses)
 
-Router port forwarding / public-IP sharing is no longer offered (most ISPs use CGNAT). When you start a share, Handova asks
+Router port forwarding / public-IP sharing is no longer offered (most ISPs use CGNAT). When you start a share, PasSend asks
 **which addresses it should be reachable on**: tick one, several or all of this PC's network addresses (LAN cable, Wi-Fi,
 Hotspot, Tailscale …) and/or a free public https link. Each ticked address becomes its own listener on the share's port
 (`ShareProxy.listen` / `unlisten`, plus an always-on 127.0.0.1 used by the public link).
@@ -31,10 +31,10 @@ cloudflared (default) or SSH, see Settings > Public link method. The old router 
 **Details** shows every step with its error and fix, and every error window in the app has a **Copy** button. dufs (used only
 for sending) is downloaded and checksum-verified from the first-run dialog if it is missing; missing Python packages are offered for install when running from source.
 
-Public link and receivers: a Handova receiver on a PC accepts the link too (type or scan it; the QR "Handova app"
+Public link and receivers: a PasSend receiver on a PC accepts the link too (type or scan it; the QR "PasSend app"
 mode carries the PIN). Behind the link, `fb_core` reads the visitor-address header of the provider in use (`CF-Connecting-IP` for Cloudflare, the rightmost `X-Forwarded-For` for SSH), but only when the
 connection comes from this PC, so every visitor shows up as their own device and the PIN lockout stays per visitor
-and cannot be spoofed. The Android app has not been changed; use a browser, Tailscale or the direct address there.
+and cannot be spoofed. The Android app offers the same send and receive flows with a native interface.
 
 ## Tests
 

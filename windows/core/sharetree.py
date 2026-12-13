@@ -1,7 +1,7 @@
 """
 The virtual folder a share presents (standard library only).
 
-dufs serves exactly one folder and cannot combine several or hide siblings, so Handova answers folder
+dufs serves exactly one folder and cannot combine several or hide siblings, so PasSend answers folder
 listings itself and uses one read-only dufs per real folder only to send file bytes.
 """
 import html

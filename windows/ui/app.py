@@ -86,12 +86,12 @@ class App(ctk.CTk):
                 self.attributes("-alpha", 0.0)
             except Exception:
                 self._startup_alpha = False
-        self.title(APP_NAME)
+        self.title(f"{APP_NAME} v{APP_VERSION}")
         self._app_icon = ImageTk.PhotoImage(brand_image(64))
         self.iconphoto(True, self._app_icon)
         if os.name == "nt":
             try:
-                self.iconbitmap(app_asset("handova.ico"))
+                self.iconbitmap(app_asset("pas_send.ico"))
             except Exception:
                 pass
         self.geometry("1180x800")
@@ -106,7 +106,7 @@ class App(ctk.CTk):
         center.place(relx=0.5, rely=0.5, anchor="center")
         logo = ctk.CTkImage(brand_image(96), size=(48, 48))
         ctk.CTkLabel(center, image=logo, text="").pack(pady=(0, 14))
-        ctk.CTkLabel(center, text="Handova", font=F(24, True), text_color=TEXT).pack()
+        ctk.CTkLabel(center, text=APP_NAME, font=F(24, True), text_color=TEXT).pack()
         ctk.CTkLabel(center, text="Getting things ready…", font=F(13), text_color=MUTED).pack(pady=(6, 18))
         self._loading_progress = ctk.CTkProgressBar(center, width=220, height=5, mode="indeterminate")
         self._loading_progress.pack()
@@ -136,7 +136,8 @@ class App(ctk.CTk):
         head = ctk.CTkFrame(side, fg_color="transparent")
         head.pack(fill="x", padx=PAD, pady=(22, 24))
         ctk.CTkLabel(head, image=logo, text="").pack(side="left")
-        ctk.CTkLabel(head, text="Handova", font=F(18, True)).pack(side="left", padx=10)
+        ctk.CTkLabel(head, text=APP_NAME, font=F(18, True)).pack(side="left", padx=(10, 6))
+        ctk.CTkLabel(head, text=f"v{APP_VERSION}", font=F(11), text_color=MUTED).pack(side="left", pady=(5, 0))
 
         def nav_button(key, text, cmd):
             icons = (nav_icon(key, MUTED), nav_icon(key, TEXT))
@@ -290,7 +291,7 @@ class App(ctk.CTk):
 
     def _queue_firewall_cleanup(self, ports):
         for port in sorted(ports):
-            # Adopt Handova-PORT rules so earlier app sessions are
+            # Adopt existing Handova-PORT rules so earlier sessions are
             # cleaned up too and any failed removal remains scheduled for retry.
             self._record_firewall_port(port, True)
             self.release_firewall_port(port)
@@ -326,10 +327,10 @@ class App(ctk.CTk):
         try:
             import pystray
             menu = pystray.Menu(
-                pystray.MenuItem("Open Handova", lambda: ui(self.restore), default=True),
+                pystray.MenuItem(f"Open {APP_NAME}", lambda: ui(self.restore), default=True),
                 pystray.MenuItem("Stop sharing", lambda: ui(self.sender.stop_all, True), visible=lambda i: self.sender.busy()),
                 pystray.MenuItem("Quit", lambda: ui(self.quit_app)))
-            self.tray = pystray.Icon(APP_NAME, brand_image(64), "Handova", menu)
+            self.tray = pystray.Icon(APP_NAME, brand_image(64), APP_NAME, menu)
             self.tray.run_detached()
         except Exception:
             self.tray = False
@@ -338,14 +339,14 @@ class App(ctk.CTk):
     def tray_title(self, text):
         if self.tray:
             try:
-                self.tray.title = f"Handova — {text}"
+                self.tray.title = f"{APP_NAME} — {text}"
             except Exception:
                 pass
 
     def notify(self, text):
         if self.tray and not self.winfo_viewable():
             try:
-                self.tray.notify(text, "Handova")
+                self.tray.notify(text, APP_NAME)
             except Exception:
                 pass
 
@@ -354,7 +355,7 @@ class App(ctk.CTk):
             self.withdraw()
             self.tray_title("Sharing" if self.sender.busy() else "Idle")
             try:
-                self.tray.notify("Still running in the background. Click the tray icon to reopen.", "Handova")
+                self.tray.notify("Still running in the background. Click the tray icon to reopen.", APP_NAME)
             except Exception:
                 pass
         else:
@@ -422,7 +423,7 @@ class App(ctk.CTk):
         # Last-resort safety net: sender.shutdown() already asked every running share's public link to
         # stop, but if one was still mid-start (downloading cloudflared, waiting for its URL...) when the
         # window closed, reap it here too instead of leaving cloudflared.exe / the ssh tunnel running
-        # after Handova itself has exited. The same goes for any dufs a share did not get to stop.
+        # after PasSend itself has exited. The same goes for any dufs a share did not get to stop.
         try:
             from ..core import netsetup, transfer
             transfer.stop_child_processes()
@@ -440,8 +441,8 @@ def main():
         if not acquire_single_instance():
             if os.name == "nt":
                 import ctypes
-                ctypes.windll.user32.MessageBoxW(None, "Handova is already running.", APP_NAME, 0x40)
+                ctypes.windll.user32.MessageBoxW(None, f"{APP_NAME} is already running.", APP_NAME, 0x40)
             else:
-                print("Handova is already running.")
+                print(f"{APP_NAME} is already running.")
             return
         App().mainloop()

@@ -1,9 +1,9 @@
-; Handova installer - compiled by build.py (python build.py --installer)
+; PasSend installer - compiled by build.py (python build.py --installer)
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist\Handova"
+  #define SourceDir "..\dist\PasSend"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
@@ -11,15 +11,15 @@
 
 [Setup]
 AppId={{920CCF15-63C1-4A3D-89B2-7A7E04277A9A}
-AppName=Handova
+AppName=PasSend
 AppVersion={#AppVersion}
-AppPublisher=Handova
-DefaultDirName={autopf}\Handova
+AppPublisher=PasSend
+DefaultDirName={autopf}\PasSend
 DisableProgramGroupPage=yes
-UninstallDisplayName=Handova
-UninstallDisplayIcon={app}\Handova.exe
+UninstallDisplayName=PasSend
+UninstallDisplayIcon={app}\PasSend.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=Handova-Setup
+OutputBaseFilename=PasSend-Setup
 #ifdef IconFile
 SetupIconFile={#IconFile}
 #endif
@@ -41,11 +41,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Handova"; Filename: "{app}\Handova.exe"
-Name: "{autodesktop}\Handova"; Filename: "{app}\Handova.exe"; Tasks: desktopicon
+Name: "{autoprograms}\PasSend"; Filename: "{app}\PasSend.exe"
+Name: "{autodesktop}\PasSend"; Filename: "{app}\PasSend.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Handova.exe"; Description: "Launch Handova"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PasSend.exe"; Description: "Launch PasSend"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; Helpers downloaded after install (cloudflared, dufs) live in bin\ and are not in the install manifest.

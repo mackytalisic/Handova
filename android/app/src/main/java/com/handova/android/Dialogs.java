@@ -143,7 +143,7 @@ final class Dialogs {
         quick.addView(Ui.button(a, "Scan QR", R.drawable.ic_scan, Ui.GHOST, v -> a.scan(text -> {
             Store.Sender d = Net.parsePayload(text);
             if (d == null) {
-                Ui.toast(a, "That QR code is not a Handova share");
+                Ui.toast(a, "That QR code is not a PasSend share");
                 return;
             }
             s.dismiss();
@@ -152,7 +152,7 @@ final class Dialogs {
         quick.addView(Ui.button(a, "Photo", R.drawable.ic_qr, Ui.GHOST, v -> a.pickQrPhoto(text -> {
             Store.Sender d = Net.parsePayload(text);
             if (d == null) {
-                Ui.toast(a, "That QR code is not a Handova share");
+                Ui.toast(a, "That QR code is not a PasSend share");
                 return;
             }
             s.dismiss();
@@ -187,7 +187,7 @@ final class Dialogs {
     }
 
     static void nearby(final MainActivity a, final Picked picked) {
-        final Ui.Sheet s = Ui.sheet(a, "Nearby senders", "Looking for Handova senders on your Wi-Fi, hotspot and LAN.");
+        final Ui.Sheet s = Ui.sheet(a, "Nearby senders", "Looking for PasSend senders on your Wi-Fi, hotspot and LAN.");
         final TextView status = Ui.text(a, "Scanning…", 13, Ui.MUTED, false);
         final Ui.BarView bar = Ui.bar(a);
         final LinearLayout results = Ui.vertical(a);
@@ -226,7 +226,7 @@ final class Dialogs {
 
     // ------------------------------------------------------------------ QR of a running share
     static void showQr(MainActivity a, String host, int port, String pin, String name) {
-        Ui.Sheet s = Ui.sheet(a, name + " · QR", "On the other device open Handova ▸ Receive ▸ Add sender ▸ Scan QR.");
+        Ui.Sheet s = Ui.sheet(a, name + " · QR", "On the other device open PasSend ▸ Receive ▸ Add sender ▸ Scan QR.");
         try {
             int px = Ui.dp(a, 240);
             Bitmap bmp = Net.qr(Net.payload(host, port, pin, name), px);
@@ -244,13 +244,13 @@ final class Dialogs {
         t.setGravity(Gravity.CENTER);
         t.setLineSpacing(0, 1.25f);
         s.add(t, Ui.margins(Ui.lp(-1, -2), a, 0, 16, 0, 16));
-        s.add(Ui.button(a, "Copy address and PIN", R.drawable.ic_copy, Ui.GHOST, v -> copy(a, "Handova", host + ":" + port + " " + pin)));
+        s.add(Ui.button(a, "Copy address and PIN", R.drawable.ic_copy, Ui.GHOST, v -> copy(a, "PasSend", host + ":" + port + " " + pin)));
         s.show();
     }
 
     /** QR of a public https link: the same link plus the PIN, which the Windows app and this app both read. */
     static void showLinkQr(MainActivity a, String url, String pin, String name) {
-        Ui.Sheet s = Ui.sheet(a, name + " · public link", "On the other device open Handova ▸ Receive ▸ Add sender ▸ Scan QR (or Photo).");
+        Ui.Sheet s = Ui.sheet(a, name + " · public link", "On the other device open PasSend ▸ Receive ▸ Add sender ▸ Scan QR (or Photo).");
         try {
             int px = Ui.dp(a, 240);
             ImageView img = new ImageView(a);
@@ -267,7 +267,7 @@ final class Dialogs {
         t.setGravity(Gravity.CENTER);
         t.setLineSpacing(0, 1.25f);
         s.add(t, Ui.margins(Ui.lp(-1, -2), a, 0, 16, 0, 16));
-        s.add(Ui.button(a, "Copy link and PIN", R.drawable.ic_copy, Ui.GHOST, v -> copy(a, "Handova", url + " " + pin)));
+        s.add(Ui.button(a, "Copy link and PIN", R.drawable.ic_copy, Ui.GHOST, v -> copy(a, "PasSend", url + " " + pin)));
         s.show();
     }
 
@@ -388,6 +388,6 @@ final class Dialogs {
                 "Same Wi-Fi or router: pick the Wi-Fi address and share. Nothing leaves your network, so no mobile data is used.\n\n"
                         + "Phone hotspot: turn on the hotspot, connect the other device to it, then pick the Hotspot address.\n\n"
                         + "Different networks: switch on “Public link” for this share to get a free https link that works from anywhere, or use Tailscale / a VPN on both devices.\n\n"
-                        + "Keep Handova allowed to run in the background so shares stay alive with the screen off.");
+                        + "Keep PasSend allowed to run in the background so shares stay alive with the screen off.");
     }
 }

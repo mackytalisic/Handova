@@ -1,4 +1,4 @@
-"""Small persistent diagnostics log for issues shown in Handova's logs panel."""
+"""Small persistent diagnostics log for issues shown in PasSend's logs panel."""
 
 from collections import deque
 from pathlib import Path

@@ -1,5 +1,5 @@
 """
-Shared imports, theme constants and small Tk/CTk helpers used across every Handova module.
+Shared imports, theme constants and small Tk/CTk helpers used across every PasSend module.
 
 This module exists so the rest of the app can do `from .common import *` and get a consistent
 dark theme, the cross-thread `ui()` dispatcher, and the little widget-builder helpers (button,
@@ -24,6 +24,7 @@ from PIL import Image, ImageTk
 
 from ..utils.paths import asset_path as app_asset
 from ..utils.qr import decode_qr_clipboard, decode_qr_image
+from ..utils.version import APP_VERSION
 
 from ..core.transfer import (APP_NAME, AUTH_USER, DEFAULT_PORT, NOWIN, PORT_SPAN, SCAN_PORTS, History, Share, cli,
                      config_dir, dir_size, find_dufs, find_senders, fmt_eta, fw_add, fw_exists, fw_remove,
@@ -87,7 +88,7 @@ def show_error(app, message, details="", title=None, owner=None, kind="error"):
 
 
 # ---------------------------------------------------------------- theme
-# Violet-navy surfaces and a periwinkle-violet accent, taken from the Handova app icon.
+# Violet-navy surfaces and a periwinkle-violet accent, taken from the PasSend app icon.
 BG, SIDE, CARD, CARD2 = "#100d18", "#15111f", "#1a1626", "#231e33"
 HOVER, LINE, LINE_HI = "#2d2741", "#332c49", "#4a4166"
 ACCENT, ACCENT_H, SEL = "#7c5ce0", "#6a4bcb", "#362a66"
@@ -300,5 +301,5 @@ def set_empty(ph, empty):
 
 
 def brand_image(size=64):
-    with Image.open(app_asset("handova.png")) as icon:
+    with Image.open(app_asset("pas_send.png")) as icon:
         return icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)

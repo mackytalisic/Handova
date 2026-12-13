@@ -1,5 +1,5 @@
 <resources>
-    <style name="HandovaTheme" parent="@android:style/Theme.Material.NoActionBar">
+    <style name="PasSendTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">#3B82F6</item>
         <item name="android:colorBackground">#0D0F13</item>
         <item name="android:statusBarColor">#0D0F13</item>

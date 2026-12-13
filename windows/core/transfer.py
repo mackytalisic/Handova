@@ -1,5 +1,5 @@
 """
-Handova core (no GUI, standard library only).
+PasSend core (no GUI, standard library only).
 
 * Share        : read-only `dufs` servers (localhost) + a tracking reverse proxy in front of them;
                  the proxy answers folder listings itself (see sharetree.py)
@@ -40,7 +40,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-APP_NAME = "Handova"
+APP_NAME = "PasSend"
 from ..utils.config import CONFIG_DIR_NAME, config_dir, load_json, save_json
 from .sharetree import ShareTree
 DEFAULT_PORT = 8765
@@ -49,7 +49,7 @@ SCAN_PORTS = range(DEFAULT_PORT, DEFAULT_PORT + PORT_SPAN)
 AUTH_USER = "fb"
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-# Every dufs process Handova starts is remembered here so none can outlive the app: Share.stop() ends its own,
+# Every dufs process PasSend starts is remembered here so none can outlive the app: Share.stop() ends its own,
 # and stop_child_processes() (also run at interpreter exit) is the safety net for anything still running.
 _CHILDREN, _CHILDREN_LOCK = set(), threading.Lock()
 
@@ -347,7 +347,7 @@ def local_ips():
 
 
 def probe_handova(ip, port, timeout=0.5):
-    """Returns (hostname, share_name) if a Handova sender listens on ip:port, else None."""
+    """Returns (hostname, share_name) if a PasSend compatible sender listens on ip:port, else None."""
     if not port_open(ip, port, timeout):
         return None
     try:
@@ -366,7 +366,7 @@ def probe_handova(ip, port, timeout=0.5):
 
 
 def find_senders(host, ports=SCAN_PORTS, timeout=1.5):
-    """All Handova shares on one host -> [(port, label)]."""
+    """All PasSend shares on one host -> [(port, label)]."""
     from concurrent.futures import ThreadPoolExecutor
     ports = list(ports)
     with ThreadPoolExecutor(max_workers=len(ports)) as ex:
@@ -375,7 +375,7 @@ def find_senders(host, ports=SCAN_PORTS, timeout=1.5):
 
 
 def scan_nearby(ports=SCAN_PORTS, include_self=False, progress=None, timeout=0.5):
-    """Find Handova shares on the local subnets (Wi-Fi, LAN, hotspot, Bluetooth PAN)."""
+    """Find PasSend shares on the local subnets (Wi-Fi, LAN, hotspot, Bluetooth PAN)."""
     import ipaddress
     from concurrent.futures import ThreadPoolExecutor
     ports = list(ports)
@@ -433,11 +433,11 @@ def public_ip():
 
 
 class UPnPPortMapping:
-    """Best-effort UPnP IGD TCP mapping for one live Handova share."""
+    """Best-effort UPnP IGD TCP mapping for one live PasSend share."""
     SSDP = ("239.255.255.250", 1900)
     LEASE_SECONDS = 3600
 
-    def __init__(self, port, description="Handova share"):
+    def __init__(self, port, description="PasSend share"):
         self.port = int(port)
         self.description = description[:64]
         self.location = None
@@ -535,7 +535,7 @@ class UPnPPortMapping:
             if fault == "714":                       # UPnP: no such port mapping entry
                 return
             raise RuntimeError(f"Router could not check whether port {self.port} is already mapped.") from e
-        raise RuntimeError(f"Router port {self.port} is already mapped. Choose another Handova share port.")
+        raise RuntimeError(f"Router port {self.port} is already mapped. Choose another PasSend share port.")
 
     def open(self):
         self._service()
@@ -631,7 +631,7 @@ def _netsh_admin(params):
 def fw_add(port):
     n = fw_rule_name(port)
     return _netsh_admin(f'advfirewall firewall add rule name="{n}" dir=in action=allow protocol=TCP '
-                        f'localport={port} profile=any description="Handova incoming transfers"')
+                        f'localport={port} profile=any description="PasSend incoming transfers"')
 
 
 def fw_remove(port):
@@ -711,7 +711,7 @@ _PASTE_MAX = 2000
 
 
 def parse_sender_details(text):
-    """Read sender details pasted from Handova's own copied output.
+    """Read sender details pasted from PasSend's own copied output.
 
     Returns (source_dict, "") on success or (None, reason) with a short, user-readable reason.
     Understands the copied LAN line ("192.168.1.20:8000 123456"), the public-link block
@@ -766,7 +766,7 @@ def parse_sender_details(text):
     else:
         hp = _PASTE_HOSTPORT_RE.search(rest)
         if not hp:
-            return None, ("No sender address found. Copy a sender's address from Handova's Send tab "
+            return None, ("No sender address found. Copy a sender's address from PasSend's Send tab "
                           "(for example 192.168.1.20:8000 and its PIN).")
         host, port = hp.group(1), hp.group(2)
         if not pin:                                       # "192.168.1.20:8000 123456" with no label
@@ -775,7 +775,7 @@ def parse_sender_details(text):
         r = checked(parse_payload(f"{host}{':' + port if port else ''} {pin}") if pin else
                     {"host": host, "port": int(port) if port else DEFAULT_PORT, "pin": ""})
     if r is None:
-        return None, "That text is not in a format Handova can read as sender details."
+        return None, "That text is not in a format PasSend can read as sender details."
     return r if r[0] else (None, r[1])
 
 
@@ -802,8 +802,8 @@ def render_listing(path, rows):
     esc = html.escape
     cur = unquote(path.split("?")[0])
     out = [f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-           f"<title>Handova</title><style>{PAGE_CSS}</style>"
-           f"<header>Handova<small>{esc(cur)}</small></header>"]
+           f"<title>PasSend</title><style>{PAGE_CSS}</style>"
+           f"<header>PasSend<small>{esc(cur)}</small></header>"]
     if cur.strip("/"):
         parent = cur.rstrip("/").rsplit("/", 1)[0] + "/"
         out.append(f"<a href='{quote(parent)}'><span class=n>⬆ ..</span></a>")
@@ -1441,7 +1441,7 @@ class Share:
 
 # ------------------------------------------------------------------ history
 class History:
-    """Persistent 'sent' / 'received' logs (history.json in the Handova config folder)."""
+    """Persistent 'sent' / 'received' logs (history.json in the existing app config folder)."""
     LIMIT = 5000
 
     def __init__(self, fname="history.json"):
@@ -1487,7 +1487,7 @@ class History:
 # ------------------------------------------------------------------ CLI (Termux / headless)
 def cli():
     import argparse
-    ap = argparse.ArgumentParser(description="Handova headless sender")
+    ap = argparse.ArgumentParser(description="PasSend headless sender")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="share files/folders")
     s.add_argument("paths", nargs="+")
@@ -1512,7 +1512,7 @@ def cli():
     ips = [x.split()[0] for x in local_ips()]
     print("Sharing:", *paths, sep="\n  ")
     for ip in ips:
-        print(f"\n  Handova address : {ip}:{a.port}\n  Phone browser      : http://{ip}:{a.port}/")
+        print(f"\n  PasSend address : {ip}:{a.port}\n  Phone browser      : http://{ip}:{a.port}/")
     print(f"  User / PIN         : {AUTH_USER} / {a.pin}\n\nCtrl+C to stop.\n")
     try:
         while share.alive():

@@ -331,7 +331,7 @@ class SenderPage(ctk.CTkFrame):
         self._missing_shown = set()
         self._last_refresh, self._pending_refresh = time.time(), False
         for p in c.items:
-            if not os.path.exists(p):                       # moved / renamed / deleted outside Handova
+            if not os.path.exists(p):                       # moved / renamed / deleted outside PasSend
                 self._missing_shown.add(p)
                 self.tree.insert("", "end", iid=p, text="⚠  " + p, values=("Missing", ""), tags=("missing",))
                 continue
@@ -848,7 +848,7 @@ class SenderPage(ctk.CTkFrame):
 
         def remove():
             if not setup.stop():
-                ui(show_error, self.app, f"Handova could not confirm removal of port {c.port} from your router. "
+                ui(show_error, self.app, f"PasSend could not confirm removal of port {c.port} from your router. "
                    "Check your router's port-mapping list.", "", None, None, "warning")
         t = threading.Thread(target=remove, daemon=True)
         t.start()

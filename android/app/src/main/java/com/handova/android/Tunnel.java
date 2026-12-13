@@ -95,7 +95,7 @@ final class Tunnel {
         if (f.isFile()) return null;
         boolean arm64 = false;
         for (String abi : Build.SUPPORTED_ABIS) if ("arm64-v8a".equals(abi)) arm64 = true;
-        return arm64 ? "Public links are not included in this build of Handova."
+        return arm64 ? "Public links are not included in this build of PasSend."
                 : "Public links need a 64-bit ARM phone (arm64). This phone is " + (Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown") + ".";
     }
 

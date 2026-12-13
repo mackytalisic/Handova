@@ -1,5 +1,5 @@
 """
-Handova automatic internet-sharing setup + diagnostics (no GUI code in here).
+PasSend automatic internet-sharing setup + diagnostics (no GUI code in here).
 
 What it does for one running share, in order, reporting each step as it goes:
 
@@ -127,12 +127,12 @@ class Report:
         bad = self.problems()
         if not bad:
             return ""
-        head = f"Handova  ·  share “{self.name}” (port {self.port})  ·  {time.strftime('%Y-%m-%d %H:%M:%S')}"
+        head = f"PasSend  ·  share “{self.name}” (port {self.port})  ·  {time.strftime('%Y-%m-%d %H:%M:%S')}"
         return head + "\n\n" + "\n\n".join(self.step_text(s) for s in bad)
 
     def all_text(self, extra=None):
         """A plain-text report people can paste into a message when asking for help."""
-        lines = ["Handova sharing report", time.strftime("%Y-%m-%d %H:%M:%S"),
+        lines = ["PasSend sharing report", time.strftime("%Y-%m-%d %H:%M:%S"),
                  f"System: {platform.platform()}",
                  f"Share: {self.name}  ·  port {self.port}",
                  f"Public IP: {self.public_ip or 'unknown'}   Router WAN IP: {self.wan_ip or 'unknown'}   "
@@ -299,7 +299,7 @@ def bin_dir():
         fallback = Path.home() / ".local" / "share" / "Handova" / "bin"
     result = writable(fallback)
     if not result:
-        raise InstallError(f"Handova cannot write its helper directory: {preferred} or {fallback}")
+        raise InstallError(f"PasSend cannot write its helper directory: {preferred} or {fallback}")
     return str(result)
 
 
@@ -534,7 +534,7 @@ class RouterMapping:
                 soap(ctl, svc, "AddPortMapping", {
                     "NewRemoteHost": "", "NewExternalPort": self.port, "NewProtocol": "TCP",
                     "NewInternalPort": self.port, "NewInternalClient": ours, "NewEnabled": 1,
-                    "NewPortMappingDescription": self.name[:60] or "Handova", "NewLeaseDuration": lease})
+                    "NewPortMappingDescription": self.name[:60] or "PasSend", "NewLeaseDuration": lease})
                 self._set(ctl, svc, ours, host, lease)
                 return
             except UPnPError as e:
@@ -562,7 +562,7 @@ class RouterMapping:
                 soap(self._ctl, self._svc, "AddPortMapping", {
                     "NewRemoteHost": "", "NewExternalPort": self.port, "NewProtocol": "TCP",
                     "NewInternalPort": self.port, "NewInternalClient": ours, "NewEnabled": 1,
-                    "NewPortMappingDescription": self.name[:60] or "Handova", "NewLeaseDuration": self._lease})
+                    "NewPortMappingDescription": self.name[:60] or "PasSend", "NewLeaseDuration": self._lease})
             except Exception:
                 pass
 
@@ -1217,7 +1217,7 @@ class AutoSetup:
             self.mapping = mapping
             return self._router_ok(mapping)
         self._step("router", RUN, "Looking for your router (UPnP)…")
-        m = RouterMapping(r.port, f"Handova {r.name}")
+        m = RouterMapping(r.port, f"PasSend {r.name}")
         err = ""
         try:
             m.open()
@@ -1440,7 +1440,7 @@ class AutoSetup:
             n = self._verify_n
             self._step("tunnel", WARN, msg + (f" Checking again automatically (attempt {n + 1})…" if n else ""),
                        detail,
-                       "Handova keeps checking by itself. You can already copy the link and try it from another "
+                       "PasSend keeps checking by itself. You can already copy the link and try it from another "
                        "network (for example mobile data). If it never answers, a proxy, VPN or DNS filter on this PC "
                        "may block the link service; Re-check or switch the method in Settings.")
 
@@ -1456,7 +1456,7 @@ class AutoSetup:
 # ---------------------------------------------------------------- what the status panel shows
 def share_addresses(r):
     """The ways to reach this share right now -> [dict(key, label, value, host, note, good)].
-    `host` is "ip:port" for Handova receivers (empty for the https link)."""
+    `host` is "ip:port" for PasSend receivers (empty for the https link)."""
     st, out = r.steps, []
     if r.public_ip and st["router"].state == OK and st["nat"].state != FAIL and st["internet"].state != SKIP:
         sure = st["internet"].state == OK or (r.remote_seen and not r.tunnel_url)
@@ -1476,7 +1476,7 @@ def share_addresses(r):
 
 
 def primary_host(r, fallback):
-    """The address Handova's own Copy / QR should hand out: a public one when it really works."""
+    """The address PasSend's own Copy / QR should hand out: a public one when it really works."""
     for a in share_addresses(r):
         if a["key"] == "public" and a["good"]:
             return r.public_ip

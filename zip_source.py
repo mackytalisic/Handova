@@ -1,4 +1,4 @@
-"""Create a source and project-context ZIP for the Handova Claude handoff."""
+"""Create a source and project-context ZIP for the PasSend Claude handoff."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-ARCHIVE = ROOT / "dist" / "Handova-source.zip"
+ARCHIVE = ROOT / "dist" / "PasSend-source.zip"
 
 ROOT_FILES = (
     ".gitignore",
@@ -186,7 +186,7 @@ def create_archive() -> tuple[Path, list[Path]]:
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            prefix=".Handova-source-",
+            prefix=".PasSend-source-",
             suffix=".zip",
             dir=ARCHIVE.parent,
             delete=False,
@@ -201,7 +201,7 @@ def create_archive() -> tuple[Path, list[Path]]:
         ) as archive:
             for path in files:
                 relative = path.relative_to(ROOT).as_posix()
-                archive.write(path, f"Handova/{relative}")
+                archive.write(path, f"PasSend/{relative}")
 
         os.replace(temporary_path, ARCHIVE)
     finally:
@@ -215,13 +215,13 @@ def main() -> int:
     try:
         archive, files = create_archive()
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
-        print(f"Could not create the Handova source ZIP: {exc}")
+        print(f"Could not create the PasSend source ZIP: {exc}")
         return 1
 
     print(f"Created {archive.relative_to(ROOT)} ({len(files)} files)")
     print("Archive entries:")
     for path in files:
-        print(f"  Handova/{path.relative_to(ROOT).as_posix()}")
+        print(f"  PasSend/{path.relative_to(ROOT).as_posix()}")
     return 0
 
 

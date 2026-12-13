@@ -1,5 +1,5 @@
 """
-Handova build script  ->  dist/Handova.zip (portable) and dist/Handova-Setup.exe (installer)
+PasSend build script  ->  dist/PasSend.zip (portable) and dist/PasSend-Setup.exe (installer)
 
 dufs is tiny (about 2 MB) and Windows outputs bundle it automatically now, so there is nothing to
 install separately on first run.
@@ -7,7 +7,7 @@ install separately on first run.
   python build.py                 open a terminal menu (ZIP only by default, no GUI window)
   python build.py --no-bundle     omit dufs from Windows outputs anyway (not the APK)
   python build.py --dufs PATH   use this dufs.exe in Windows outputs
-  python build.py --package-only ZIP an existing dist/Handova folder
+  python build.py --package-only ZIP an existing dist/PasSend folder
   python build.py --dist-dir dist-next build into a different output folder
   python build.py --installer     Windows installer (Inno Setup): Program Files + uninstaller
   python build.py --layout internal   keep PyInstaller's _internal folder (default is flat)
@@ -30,8 +30,10 @@ WIN = os.name == "nt"
 EXE = "dufs.exe" if WIN else "dufs"
 APP_DIST = os.path.join(HERE, "dist")
 APP_BUILD = os.path.join(HERE, "build")
-APP_VERSION = "1.0.0"
-INNO_SCRIPT = os.path.join(HERE, "installer", "Handova.iss")
+APP_NAME = "PasSend"
+with open(os.path.join(HERE, "VERSION"), encoding="utf-8") as _version_file:
+    APP_VERSION = _version_file.read().strip()
+INNO_SCRIPT = os.path.join(HERE, "installer", "PasSend.iss")
 BUNDLE_ASSETS = "assets"        # where icons land in the built app: <app>/assets (no windows/ folder)
 
 
@@ -150,7 +152,7 @@ def assets_dir():
     top = os.path.join(HERE, "assets")
     return top if os.path.isdir(top) else os.path.join(HERE, "windows", "assets")
 
-# Modules Handova never imports. If a rebuilt app ever reports a missing module, remove it from here first.
+# Modules PasSend never imports. If a rebuilt app ever reports a missing module, remove it from here first.
 EXCLUDED_MODULES = (
     "numpy", "cv2",                                        # large, never used
     "PIL._avif", "PIL._webp", "PIL._imagingcms", "PIL.ImageCms",   # Pillow codecs/colour management not used
@@ -158,7 +160,7 @@ EXCLUDED_MODULES = (
     "pkg_resources", "idlelib", "turtle", "turtledemo", "tkinter.test", "ensurepip",
 )
 
-# Data PyInstaller copies for Tcl/Tk that Handova does not need (hundreds of tiny files).
+# Data PyInstaller copies for Tcl/Tk that PasSend does not need (hundreds of tiny files).
 # Paths are relative to the folder that holds the app's supporting files; missing ones are ignored.
 PRUNE_PATHS = (
     "_tcl_data/tzdata", "_tcl_data/msgs", "_tk_data/msgs",   # PyInstaller 6 names
@@ -169,7 +171,7 @@ PRUNE_PATHS = (
 def make_portable_zip(app_dir):
     """Package the onedir build for extraction anywhere, without a runtime temp extract."""
     dist = os.path.dirname(app_dir)
-    target = os.path.join(dist, "Handova.zip")
+    target = os.path.join(dist, f"{APP_NAME}.zip")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
         for root, _, files in os.walk(app_dir):
             for filename in files:
@@ -204,13 +206,13 @@ def _remove_build_target(path, parent):
 
 
 def clean_build_outputs():
-    """Clear this project's PyInstaller workspace and named Handova dist outputs."""
+    """Clear this project's PyInstaller workspace and named PasSend dist outputs."""
     if os.path.abspath(APP_DIST) == os.path.abspath(HERE):
         raise ValueError("--dist-dir cannot be the project root")
 
     _remove_build_target(APP_BUILD, HERE)
-    for name in ("Handova", "Handova.zip", "Handova-Setup.exe",
-                 "Handova-android-release.apk", "Handova.exe"):
+    for name in (APP_NAME, f"{APP_NAME}.zip", f"{APP_NAME}-Setup.exe",
+                 f"{APP_NAME}-android-release.apk", f"{APP_NAME}.exe"):
         _remove_build_target(os.path.join(APP_DIST, name), APP_DIST)
     os.makedirs(APP_DIST, exist_ok=True)
 
@@ -237,7 +239,7 @@ def choose_build_options():
 
 
 def _render_build_menu(options, idx=None):
-    print(f"\n{C_BOLD}Build Handova{C_RESET}")
+    print(f"\n{C_BOLD}Build PasSend{C_RESET}")
     print(f"{C_DIM}dufs (about 2 MB) is always bundled with Windows outputs.{C_RESET}\n")
     for i, (_, label, checked) in enumerate(options):
         marker = f"{C_GREEN}x{C_RESET}" if checked else " "
@@ -330,7 +332,7 @@ def ensure_iscc():
 
 
 def make_windows_installer(app_dir, version=APP_VERSION):
-    """Compile installer/Handova.iss into dist/Handova-Setup.exe (Program Files + uninstaller)."""
+    """Compile installer/PasSend.iss into dist/PasSend-Setup.exe (Program Files + uninstaller)."""
     if not WIN:
         print("The Windows installer can only be built on Windows.")
         return None
@@ -345,7 +347,7 @@ def make_windows_installer(app_dir, version=APP_VERSION):
                  f"/DOutputDir={dist}", f"/DIconFile={ico}", INNO_SCRIPT], label="Inno Setup")
     finally:
         shutil.rmtree(icon_dir, ignore_errors=True)
-    return os.path.join(dist, "Handova-Setup.exe")
+    return os.path.join(dist, f"{APP_NAME}-Setup.exe")
 
 
 def prune_bundle(contents_dir):
@@ -383,9 +385,9 @@ def prepare_windows_icon():
     """Create a disposable ICO for PyInstaller without overwriting the source asset."""
     from PIL import Image
 
-    png = os.path.join(assets_dir(), "handova.png")
-    icon_dir = tempfile.mkdtemp(prefix="handova-icon-", dir=APP_BUILD)
-    ico = os.path.join(icon_dir, "handova.ico")
+    png = os.path.join(assets_dir(), "pas_send.png")
+    icon_dir = tempfile.mkdtemp(prefix="pas-send-icon-", dir=APP_BUILD)
+    ico = os.path.join(icon_dir, "pas_send.ico")
     try:
         with Image.open(png) as source, open(ico, "wb") as output:
             source.convert("RGBA").save(
@@ -428,7 +430,7 @@ def build_android_apk(dry_run=False):
     if not os.path.isfile(script):
         sys.exit("Android build script not found: " + script)
     cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-DistDir", APP_DIST]
-    target = os.path.join(APP_DIST, "Handova-android-release.apk")
+    target = os.path.join(APP_DIST, f"{APP_NAME}-android-release.apk")
     if dry_run:
         print("\nAndroid APK build ->", target)
         print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
@@ -439,7 +441,7 @@ def build_android_apk(dry_run=False):
 
 def main():
     global APP_DIST
-    ap = argparse.ArgumentParser(description="Build Handova")
+    ap = argparse.ArgumentParser(description=f"Build {APP_NAME}")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--bundle", action="store_true", help="bundle dufs with Windows outputs (the default now)")
     g.add_argument("--no-bundle", action="store_true", help="omit dufs from Windows outputs")
@@ -450,7 +452,7 @@ def main():
     ap.add_argument("--dist-dir", default=APP_DIST,
                     help="output directory (default: dist); use another path if an existing build is locked")
     ap.add_argument("--layout", choices=("flat", "internal"), default="flat",
-                    help="flat: everything in the Handova folder (default); internal: PyInstaller's _internal subfolder")
+                    help="flat: everything in the PasSend folder (default); internal: PyInstaller's _internal subfolder")
     ap.add_argument("--version", default=APP_VERSION, help="version shown in the installer")
     ap.add_argument("--zip", dest="include_zip", action="store_true", default=None,
                     help="include the portable ZIP in the output")
@@ -490,11 +492,11 @@ def main():
 
     if a.package_only:
         if a.dry_run:
-            print("Would package the existing app folder:", os.path.join(APP_DIST, "Handova"))
+            print("Would package the existing app folder:", os.path.join(APP_DIST, APP_NAME))
             if a.include_apk:
                 build_android_apk(dry_run=True)
             return
-        app_dir = os.path.join(APP_DIST, "Handova")
+        app_dir = os.path.join(APP_DIST, APP_NAME)
         if not os.path.isdir(app_dir):
             sys.exit("Existing app folder not found: " + app_dir)
         remove_legacy_qrscan(app_dir)
@@ -555,28 +557,29 @@ def main():
     os.makedirs(APP_DIST, exist_ok=True)
     os.makedirs(APP_BUILD, exist_ok=True)
     icon_temp_dir = None
-    windows_icon = os.path.join(assets_dir(), "handova.ico")
+    windows_icon = os.path.join(assets_dir(), "pas_send.ico")
     if WIN and not a.dry_run:
         icon_temp_dir, windows_icon = prepare_windows_icon()
 
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noconsole",
            "--collect-all", "customtkinter", "--collect-all", "pyzbar",
-           "--name", "Handova",
+           "--name", APP_NAME,
            "--distpath", APP_DIST, "--workpath", os.path.join(APP_BUILD, "work"),
            "--specpath", APP_BUILD]
     if WIN:
         cmd += ["--icon", windows_icon]
         cmd += ["--hidden-import", "pystray._win32"]
         cmd += ["--add-data", f"{windows_icon}{os.pathsep}{BUNDLE_ASSETS}"]
-    cmd += ["--add-data", f"{os.path.join(assets_dir(), 'handova.png')}{os.pathsep}{BUNDLE_ASSETS}"]
+    cmd += ["--add-data", f"{os.path.join(assets_dir(), 'pas_send.png')}{os.pathsep}{BUNDLE_ASSETS}"]
+    cmd += ["--add-data", f"{os.path.join(HERE, 'VERSION')}{os.pathsep}."]
     if WIN:
         cmd += ["--hidden-import", "comtypes.persist"]
     if a.layout == "flat":
-        cmd += ["--contents-directory", "."]              # no _internal folder: everything beside Handova.exe
+        cmd += ["--contents-directory", "."]              # no _internal folder: everything beside PasSend.exe
     for unused in EXCLUDED_MODULES:
         cmd += ["--exclude-module", unused]
     cmd.append(os.path.join(HERE, "app.py"))
-    app_dir = os.path.join(APP_DIST, "Handova")
+    app_dir = os.path.join(APP_DIST, APP_NAME)
     if a.dry_run:
         print("\n" + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
         if a.include_apk:
@@ -600,14 +603,14 @@ def main():
     freed = prune_bundle(contents_dir)
     stages.done(f"freed {freed / 1048576:.2f} MiB" if freed else "nothing to trim")
     print_size_report(app_dir)
-    refresh_windows_explorer_icon(os.path.join(app_dir, "Handova.exe"))
-    stale_onefile = os.path.join(APP_DIST, "Handova.exe")
+    refresh_windows_explorer_icon(os.path.join(app_dir, f"{APP_NAME}.exe"))
+    stale_onefile = os.path.join(APP_DIST, f"{APP_NAME}.exe")
     if WIN and os.path.isfile(stale_onefile):
         try:
             os.remove(stale_onefile)
         except OSError:
-            print("Close the old dist\\Handova.exe to remove that obsolete one-file build.")
-    print(f"\n{C_GREEN}Done ->{C_RESET}", os.path.join(app_dir, "Handova" + (".exe" if WIN else "")))
+            print("Close the old dist\\PasSend.exe to remove that obsolete one-file build.")
+    print(f"\n{C_GREEN}Done ->{C_RESET}", os.path.join(app_dir, APP_NAME + (".exe" if WIN else "")))
     print("dufs:", "included in the app folder" if rc else "NOT bundled (--no-bundle was used; install dufs separately)")
 
     if a.include_zip:

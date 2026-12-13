@@ -315,7 +315,7 @@ final class ReceivePage {
 
     private void scanned(String text) {
         Store.Sender d = Net.parsePayload(text);
-        if (d == null) Ui.toast(a, "That QR code is not a Handova share");
+        if (d == null) Ui.toast(a, "That QR code is not a PasSend share");
         else added(d);
     }
 

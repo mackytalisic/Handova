@@ -216,7 +216,7 @@ class ReceiverPage(ctk.CTkFrame):
     def quick_scan(self):
         AddSourceDialog(self.app, self._added)
 
-    # ---- paste sender details copied from Handova (Send tab copy buttons, public link block, QR caption)
+    # ---- paste sender details copied from PasSend (Send tab copy buttons, public link block, QR caption)
     def _flash_note(self, text, color, ms=9000):
         if self._note_job:
             self.after_cancel(self._note_job)
@@ -234,14 +234,14 @@ class ReceiverPage(ctk.CTkFrame):
         except Exception:                                   # empty clipboard, or an image / file instead of text
             text = None
         if text is None:
-            reason = "The clipboard has no text. Copy the sender's address and PIN from Handova first (or use Scan QR for an image)."
+            reason = "The clipboard has no text. Copy the sender's address and PIN from PasSend first (or use Scan QR for an image)."
             d = None
         else:
             d, reason = parse_sender_details(text)
         if not d:
             self._flash_note("✖  Nothing added: " + reason, BAD)
             return show_error(self.app, reason, title="Can't use the pasted details", kind="warning",
-                              details="Handova reads text copied from its own Send tab, for example:\n"
+                              details="PasSend reads text copied from its own Send tab, for example:\n"
                                       "  192.168.1.20:8000 123456\n"
                                       "  https://example.trycloudflare.com  +  PIN: 123456\n"
                                       "  handova://192.168.1.20:8000?pin=123456")
@@ -270,7 +270,7 @@ class ReceiverPage(ctk.CTkFrame):
         if d:
             self._added(d)
         else:
-            show_error(self.app, "This QR code is not a Handova code.")
+            show_error(self.app, "This QR code is not a PasSend code.")
 
     def _added(self, src):
         self.sources.append(src)

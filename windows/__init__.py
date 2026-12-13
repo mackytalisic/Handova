@@ -1,1 +1,1 @@
-"""Handova desktop application package."""
+"""PasSend desktop application package."""

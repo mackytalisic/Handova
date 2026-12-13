@@ -1,6 +1,6 @@
-# Handova for Android
+# PasSend for Android
 
-The Android app mirrors the desktop app in phone form: **Send**, **Receive** and **History** live on a bottom navigation bar, the same way they sit in the desktop sidebar. It uses the same dark palette and talks to the desktop app in both directions.
+The PasSend Android app mirrors the desktop app in phone form: **Send**, **Receive** and **History** live on a bottom navigation bar, the same way they sit in the desktop sidebar. It uses the same dark palette and talks to the desktop app in both directions.
 
 ## Send
 - **Several shares**, each with its own name, port, PIN and files. Run as many as you like at once; start and stop each one separately.
@@ -34,4 +34,4 @@ Install JDK 17 or later and the Android SDK command-line tools. In SDK Manager i
 build.bat apk
 ```
 
-The same build can be chosen in the regular build dialog or with `python build.py --apk`. The release APK is copied to `dist/Handova-android-release.apk`. It is signed with the local Android debug key so it installs directly; this is not a Play Store key.
+The same build can be chosen in the regular build dialog or with `python build.py --apk`. The release APK is copied to `dist/PasSend-android-release.apk`. It is signed with the local Android debug key so it installs directly; this is not a Play Store key.

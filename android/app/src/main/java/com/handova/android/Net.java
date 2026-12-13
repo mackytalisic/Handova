@@ -64,7 +64,7 @@ import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
-/** WebDAV client for Handova senders (PC or phone), plus network helpers. */
+/** WebDAV client for PasSend senders (PC or phone), plus network helpers. */
 final class Net {
     private Net() {}
 
@@ -542,7 +542,7 @@ final class Net {
         void update(int done, int total);
     }
 
-    /** Returns {hostname, shareName} when a Handova sender answers on ip:port, otherwise null. */
+    /** Returns {hostname, shareName} when a PasSend sender answers on ip:port, otherwise null. */
     static String[] probe(String ip, int port, int timeoutMs) {
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress(ip, port), timeoutMs);

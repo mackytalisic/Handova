@@ -19,7 +19,7 @@ def decode_qr_image(source):
 
 
 def decode_qr_clipboard():
-    """Decode a copied image/file list, or return copied text for the Handova parser."""
+    """Decode a copied image/file list, or return copied text for the PasSend parser."""
     from PIL import Image, ImageGrab
 
     content = ImageGrab.grabclipboard()

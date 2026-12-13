@@ -5,8 +5,8 @@ REM  build.bat            -> opens a terminal menu; ZIP only is selected by defa
 REM  build.bat bundle     -> opens the terminal menu with dufs bundling enabled
 REM  build.bat nobundle   -> opens the terminal menu with dufs bundling disabled
 REM  build.bat zip        -> rebuild the EXE and create a ZIP with dufs.exe in bin\
-REM  build.bat installer  -> build Handova-Setup.exe (Inno Setup is installed with winget if missing)
-REM  build.bat package    -> ZIP the existing dist\Handova folder without rebuilding
+REM  build.bat installer  -> build PasSend-Setup.exe (Inno Setup is installed with winget if missing)
+REM  build.bat package    -> ZIP the existing dist\PasSend folder without rebuilding
 REM  build.bat apk        -> build the Android debug APK
 REM  If dufs.exe is missing, it is installed with winget first.
 if /i "%~1"=="apk" goto :apk

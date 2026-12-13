@@ -1,1 +1,1 @@
-"""Handova desktop application modules."""
+"""PasSend desktop utility modules."""

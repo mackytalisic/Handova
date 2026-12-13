@@ -17,9 +17,9 @@ try { & $gradle --no-daemon assembleRelease; if ($LASTEXITCODE -ne 0) { exit $LA
 finally { Pop-Location }
 $releaseApk = Join-Path $androidDir 'app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path -LiteralPath $releaseApk)) { throw "Release APK was not created: $releaseApk" }
-# The APK goes to the same dist folder as the Windows builds (dist\Handova-android-release.apk).
+# The APK goes to the same dist folder as the Windows builds (dist\PasSend-android-release.apk).
 $outDir = if ($DistDir) { $DistDir } else { Join-Path (Split-Path -Parent $androidDir) 'dist' }
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$distApk = Join-Path $outDir 'Handova-android-release.apk'
+$distApk = Join-Path $outDir 'PasSend-android-release.apk'
 Copy-Item -LiteralPath $releaseApk -Destination $distApk -Force
 Write-Host "Release APK: $distApk"
